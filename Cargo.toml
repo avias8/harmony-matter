@@ -14,7 +14,9 @@ static_cell = "2"
 async-io = "2.6.0"
 env_logger = { version = "0.11.13", default-features = false }
 futures-lite = "2.7.0"
-log = "0.4.35"
+# In optimised builds, debug and trace messages are compiled out: their text is a large part
+# of the binary, which matters on the hub.
+log = { version = "0.4.35", features = ["release_max_level_info"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 basic-toml = "0.1.10"
@@ -27,3 +29,16 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_Networking_WinSock",
     "Win32_Security_Credentials",
 ] }
+
+# For `getifaddrs` on the hub. Already in the dependency tree through async-io.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+# The build for the hub itself (SPEC.md phase 3): as small as it gets.
+[profile.hub]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

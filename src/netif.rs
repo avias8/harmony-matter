@@ -1,5 +1,6 @@
-//! Which network adapter the Matter bridge uses on Windows, and what it tells rs-matter
-//! about it.
+//! Which network adapter the Matter bridge uses, and what it tells rs-matter about it.
+//! Written for Windows first; on Linux (the hub) the same choice is made from `/sys` and
+//! `/proc`.
 //!
 //! rs-matter's own Windows fallback (`GenericNetifs`, built on `if-addrs`) reports no MAC
 //! address, does not see link-local IPv6 addresses, and would take any adapter, including
@@ -266,16 +267,204 @@ pub fn adapters() -> std::io::Result<Vec<Adapter>> {
     Ok(out)
 }
 
-#[cfg(not(windows))]
+/// Lists the network interfaces of a Linux system (the hub), from `/sys/class/net`,
+/// `/proc/net` and `getifaddrs`.
+#[cfg(target_os = "linux")]
+pub fn adapters() -> std::io::Result<Vec<Adapter>> {
+    use std::fs::read_to_string;
+
+    // Without the IPv6 kernel module this file does not exist: then there is no IPv6.
+    let ipv6 = parse_if_inet6(&read_to_string("/proc/net/if_inet6").unwrap_or_default());
+    let gateways = parse_default_routes(&read_to_string("/proc/net/route").unwrap_or_default());
+    let ipv4 = linux::ipv4_addresses()?;
+
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir("/sys/class/net")? {
+        let dir = entry?.path();
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+            continue;
+        };
+        let field = |file: &str| read_to_string(dir.join(file)).unwrap_or_default();
+        // ARPHRD_ETHER is 1; Wi-Fi interfaces have it too and are told apart by a
+        // `wireless` or `phy80211` entry.
+        let if_type = match field("type").trim() {
+            "1" if dir.join("wireless").exists() || dir.join("phy80211").exists() => IF_TYPE_WIFI,
+            "1" => IF_TYPE_ETHERNET,
+            _ => 0,
+        };
+        // Administratively up (IFF_UP) and the link has a carrier. The `flags` file never
+        // shows IFF_RUNNING, and `carrier` cannot be read while the interface is down.
+        let flags = u32::from_str_radix(field("flags").trim().trim_start_matches("0x"), 16);
+        let up = flags.is_ok_and(|f| f & 0x1 != 0) && field("carrier").trim() == "1";
+        out.push(Adapter {
+            description: name.clone(),
+            index: field("ifindex").trim().parse().unwrap_or(0),
+            mac: parse_mac(field("address").trim()).unwrap_or_default(),
+            if_type,
+            up,
+            has_gateway: gateways.contains(&name),
+            ipv4: ipv4
+                .iter()
+                .filter(|(n, _)| *n == name)
+                .map(|(_, a)| *a)
+                .collect(),
+            ipv6: ipv6
+                .iter()
+                .filter(|(n, _)| *n == name)
+                .map(|(_, a)| *a)
+                .collect(),
+            name,
+        });
+    }
+    out.sort_by_key(|a| a.index);
+    Ok(out)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn adapters() -> std::io::Result<Vec<Adapter>> {
     Err(std::io::Error::other(
-        "adapter listing is only implemented for Windows",
+        "adapter listing is only implemented for Windows and Linux",
     ))
+}
+
+/// `/proc/net/if_inet6`: one address per line as 32 hex digits, then interface index,
+/// prefix length, scope, flags (hex) and interface name. Addresses that are not usable yet
+/// (tentative) or never (duplicate) are left out.
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+fn parse_if_inet6(text: &str) -> Vec<(String, Ipv6Addr)> {
+    const IFA_F_DADFAILED: u32 = 0x08;
+    const IFA_F_TENTATIVE: u32 = 0x40;
+    text.lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let [addr, _index, _prefix, _scope, flags, name] = fields.as_slice() else {
+                return None;
+            };
+            let flags = u32::from_str_radix(flags, 16).ok()?;
+            if addr.len() != 32 || flags & (IFA_F_DADFAILED | IFA_F_TENTATIVE) != 0 {
+                return None;
+            }
+            let addr = u128::from_str_radix(addr, 16).ok()?;
+            Some((name.to_string(), Ipv6Addr::from(addr)))
+        })
+        .collect()
+}
+
+/// `/proc/net/route`: the names of the interfaces that have a default route through a
+/// router.
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+fn parse_default_routes(text: &str) -> Vec<String> {
+    const RTF_GATEWAY: u32 = 0x2;
+    text.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (name, destination, flags) = (fields.first()?, fields.get(1)?, fields.get(3)?);
+            let flags = u32::from_str_radix(flags, 16).ok()?;
+            (*destination == "00000000" && flags & RTF_GATEWAY != 0).then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// `aa:bb:cc:dd:ee:ff`.
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+fn parse_mac(text: &str) -> Option<[u8; 6]> {
+    let mut mac = [0u8; 6];
+    let mut parts = text.split(':');
+    for byte in mac.iter_mut() {
+        *byte = u8::from_str_radix(parts.next()?, 16).ok()?;
+    }
+    parts.next().is_none().then_some(mac)
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::ffi::CStr;
+    use std::net::Ipv4Addr;
+
+    /// The IPv4 address of every interface, by interface name. Linux has no file that lists
+    /// them plainly, so this asks `getifaddrs`.
+    pub fn ipv4_addresses() -> std::io::Result<Vec<(String, Ipv4Addr)>> {
+        let mut out = Vec::new();
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        // SAFETY: `getifaddrs` fills `list` with a linked list that stays valid until
+        // `freeifaddrs`; every pointer is checked for null before it is read, and an
+        // address is read as `sockaddr_in` only when its family says it is one.
+        unsafe {
+            if libc::getifaddrs(&mut list) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut cursor = list;
+            while !cursor.is_null() {
+                let entry = &*cursor;
+                if !entry.ifa_addr.is_null()
+                    && !entry.ifa_name.is_null()
+                    && i32::from((*entry.ifa_addr).sa_family) == libc::AF_INET
+                {
+                    let addr = &*(entry.ifa_addr as *const libc::sockaddr_in);
+                    let name = CStr::from_ptr(entry.ifa_name)
+                        .to_string_lossy()
+                        .into_owned();
+                    out.push((name, Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr))));
+                }
+                cursor = entry.ifa_next;
+            }
+            libc::freeifaddrs(list);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_linux_ipv6_addresses() {
+        let text = "\
+fe80000000000000021122fffe334455 03 40 20 80     ath0
+20010db8000000000000000000000001 03 40 00 00     ath0
+20010db8000000000000000000000002 03 40 00 40     ath0
+20010db8000000000000000000000003 03 40 00 08     ath0
+00000000000000000000000000000001 01 80 10 80       lo
+garbage line
+";
+        assert_eq!(
+            parse_if_inet6(text),
+            [
+                (
+                    "ath0".to_string(),
+                    "fe80::211:22ff:fe33:4455".parse().unwrap()
+                ),
+                ("ath0".to_string(), "2001:db8::1".parse().unwrap()),
+                ("lo".to_string(), Ipv6Addr::LOCALHOST),
+            ],
+            "tentative and duplicate addresses are left out"
+        );
+        assert!(parse_if_inet6("").is_empty());
+    }
+
+    #[test]
+    fn parses_linux_default_routes() {
+        let text = "\
+Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
+ath0\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0
+ath0\t0000000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
+usb0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0
+";
+        assert_eq!(parse_default_routes(text), ["ath0"]);
+    }
+
+    #[test]
+    fn parses_mac_addresses() {
+        assert_eq!(
+            parse_mac("00:11:22:aa:BB:ff"),
+            Some([0, 0x11, 0x22, 0xaa, 0xbb, 0xff])
+        );
+        assert_eq!(parse_mac("00:11:22:aa:bb"), None);
+        assert_eq!(parse_mac("00:11:22:aa:bb:cc:dd"), None);
+        assert_eq!(parse_mac(""), None);
+    }
 
     fn adapter(
         name: &str,

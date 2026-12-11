@@ -46,6 +46,16 @@ cargo build
 cargo test
 ```
 
+Build for the hub itself (big-endian MIPS, static; needs Docker, installs nothing on the PC):
+
+```
+docker build -t harmony-matter-mips build/mips
+docker run --rm -v "${PWD}:/src:ro" -v hm-mips-target:/target -v hm-mips-registry:/opt/cargo/registry harmony-matter-mips
+```
+
+The binary is `/target/mips-hub-linux-musl/hub/harmony-matter` in the `hm-mips-target` volume
+(about 2 MB). It has only been run under emulation so far, never on a hub.
+
 Read-only check of real hubs (never starts or stops anything):
 
 ```
@@ -80,5 +90,6 @@ Tokens are never printed, logged or stored by this program. Do not put them in f
 - `src/registry.rs`: the endpoint number of every activity, kept in the state directory.
 - `src/config.rs`: the configuration file.
 - `src/commissioning.rs`: setup passcode and discriminator, QR and pairing code.
-- `src/netif.rs`: which Windows network adapter Matter uses.
+- `src/netif.rs`: which network adapter Matter uses (Windows, and Linux for the hub).
+- `build/mips/`: the Docker build environment and target description for the hub.
 - `tests/fixtures/`: responses recorded from the real hubs with read-only requests.

@@ -102,7 +102,11 @@ Network, as found 2026-12-10 (`harmony-matter net-check` shows the current state
 - One crate, one binary `harmony-matter`. Code must build for:
   - `x86_64-pc-windows-msvc` (phase 1 runtime),
   - `x86_64-unknown-linux-gnu` (dev/test, Docker),
-  - `mips-unknown-linux-musl` (phase 3; tier 3: nightly + `-Zbuild-std`, static).
+  - the hub (phase 3): big-endian MIPS32r2, static musl, built with nightly and
+    `-Zbuild-std` from the target description `build/mips/mips-hub-linux-musl.json`.
+    Rust's own `mips-unknown-linux-musl` cannot be used as it is: it is soft-float, while the
+    hub's userland and Bootlin's musl C library use the hard-float ABI (the hub's CPU has no
+    FPU; the kernel emulates it, `CONFIG_MIPS_FP_SUPPORT=y`). The target has no 64-bit atomics.
   Keep platform specifics (secret lookup, service install) behind small modules.
 
 ### 3.2 Matter model
@@ -220,8 +224,14 @@ both hubs; state stays correct when the physical remote is used; restart keeps p
 - Write up the change so it can be offered upstream to Harmony-NG (the user decides whether to post).
 
 ### Phase 3: bridge on the hub
-- Cross-compile for `mips-unknown-linux-musl` (big-endian), static, `opt-level="z"`, LTO,
+- Cross-compile for the hub (big-endian MIPS, see 3.1), static, `opt-level="z"`, LTO,
   `panic="abort"`, stripped. Budget: binary < 2 MB, RSS < 8 MB, idle CPU ~0%.
+  **Build done 2026-12-10**, in Docker (`build/mips/`, see README): 2,035,944 bytes
+  (1.94 MiB), 907 KB gzipped, statically linked. Debug and trace log text is compiled out of
+  optimised builds to get there. Run under QEMU user emulation (`qemu-mips -cpu 24Kf`): the
+  commands work, a request reaches a real hub, the bridge finds the network interface and
+  starts Matter and mDNS. Not yet measured: memory and CPU on a real hub. Not yet run on a
+  hub at all.
 - mDNS: `hub_daemon` owns UDP 5353. Find a way to coexist (SO_REUSEPORT/REUSEADDR, or publish
   Matter's `_matter._tcp` / `_matterc._udp` records through the hub's own mDNS). Document the choice.
 - Start at boot via the Harmony-NG mechanism (`init.sh` / `rcS.local`, or the plugin system:

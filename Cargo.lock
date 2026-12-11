@@ -715,6 +715,7 @@ dependencies = [
  "embassy-time-queue-utils",
  "env_logger",
  "futures-lite",
+ "libc",
  "log",
  "rand",
  "rs-matter",
