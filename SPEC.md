@@ -188,11 +188,13 @@ from `127.0.0.1` are always admin (API.md section 11).
    Unit tests against recorded responses; an integration test behind a flag against the real hubs.
    **Done 2026-12-10.** Start and power off are not yet tried on a real hub.
 2. Matter bridge with fake activities: commission into **Apple Home** from an iPhone; toggles work.
-   **Done 2026-12-10** (confirmed by the user). Still to check: the pairing survives a restart.
+   **Done 2026-12-10** (confirmed by the user). The pairing survives a restart.
 3. Wire to real hubs: Siri on/off starts/stops real activities; remote-initiated changes show up.
    **Written 2026-12-10.** Checked: unit tests, and read-only against both hubs (endpoints
-   planned, event streams followed, state agrees with `current_activity`). Not yet checked:
-   the real bridge in Apple Home, a live start, a live power off.
+   planned, event streams followed, state agrees with `current_activity`). Confirmed by the
+   user on 2026-12-10: the pairing survived the restart, the ten activities appear in Apple
+   Home, and On from Apple Home started "Watch Apple TV" on the Theatre Hub. Not yet
+   checked: a live power off, changes made with the remote, the Living Room Hub.
 4. Multi-admin: add the same bridge to **Google Home** (needs a Google Home Developer Console
    project with a Matter integration for VID 0xFFF1 / the chosen PID, and a Google Matter hub).
 5. Run as a Windows service or scheduled task at boot; Windows Firewall rules for the Matter
