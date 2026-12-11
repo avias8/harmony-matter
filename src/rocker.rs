@@ -189,7 +189,7 @@ async fn send_with_timeout<C: Crypto>(
 }
 
 /// Sends one act to one bound device. `Ok(false)`: the binding is not one the rocker uses.
-async fn send<C: Crypto>(
+pub(crate) async fn send<C: Crypto>(
     matter: &Matter<'_>,
     crypto: &C,
     binding: &Binding,

@@ -9,6 +9,8 @@ mod netif;
 mod registry;
 mod remote_keys;
 mod rocker;
+#[cfg(test)]
+mod rocker_sim;
 mod secrets;
 mod state;
 
