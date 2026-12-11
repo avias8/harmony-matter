@@ -23,6 +23,9 @@ pub enum DeviceKind {
 pub struct Config {
     #[serde(default)]
     pub device_type: DeviceKind,
+    /// Names of the buttons the remote's keys press (SPEC.md 3.6): `Button1` is the first.
+    #[serde(default)]
+    pub buttons: Vec<String>,
     #[serde(rename = "hub", default)]
     pub hubs: Vec<HubConfig>,
 }
@@ -73,6 +76,12 @@ impl Config {
         let config: Config = basic_toml::from_str(text).map_err(|e| e.to_string())?;
         if config.hubs.is_empty() {
             return Err("no [[hub]] in the configuration".to_string());
+        }
+        if config.buttons.len() > crate::buttons::MAX_BUTTONS {
+            return Err(format!("at most {} buttons", crate::buttons::MAX_BUTTONS));
+        }
+        if config.buttons.iter().any(|b| b.trim().is_empty()) {
+            return Err("a button name must not be empty".to_string());
         }
         for (i, hub) in config.hubs.iter().enumerate() {
             if hub.host.trim().is_empty() || hub.label.trim().is_empty() {
@@ -149,6 +158,15 @@ mod tests {
     }
 
     #[test]
+    fn buttons() {
+        let c = Config::parse(
+            "buttons = [\"Lights\", \"Curtain\"]\n[[hub]]\nlabel = \"A\"\nhost = \"h\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.buttons, ["Lights", "Curtain"]);
+    }
+
+    #[test]
     fn rejects_mistakes() {
         for bad in [
             "",
@@ -158,6 +176,8 @@ mod tests {
             "[[hub]]\nlabel = \"A\"\nhost = \"h\"\ntoken = {}\n",
             "[[hub]]\nlabel = \"A\"\nhost = \"h\"\ntokn = \"x\"\n",
             "[[hub]]\nlabel = \"A\"\nhost = \"h\"\n[[hub]]\nlabel = \"B\"\nhost = \"h\"\n",
+            "buttons = [\"A\", \" \"]\n[[hub]]\nlabel = \"A\"\nhost = \"h\"\n",
+            "buttons = [\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\"]\n[[hub]]\nlabel = \"A\"\nhost = \"h\"\n",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad:?}");
         }

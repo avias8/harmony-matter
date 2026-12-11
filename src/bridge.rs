@@ -4,7 +4,8 @@
 //! One handler serves the OnOff cluster of every bridged endpoint and one the Bridged Device
 //! Basic Information cluster; both look the endpoint up in the shared [`BridgeState`]. Beside
 //! the Matter stack run two small tasks per hub: one follows the hub's event stream, one
-//! sends the hub the commands that Matter controllers ask for.
+//! sends the hub the commands that Matter controllers ask for. The configured buttons are
+//! Generic Switch endpoints, pressed by the remote's keys through the plugin socket.
 
 use core::future::Future;
 use core::pin::{Pin, pin};
@@ -21,11 +22,13 @@ use rs_matter::dm::clusters::decl::bridged_device_basic_information::{
     self as bridged, ClusterHandler as _, KeepActiveRequest,
 };
 use rs_matter::dm::clusters::decl::on_off::{self as on_off, ClusterHandler as _};
+use rs_matter::dm::clusters::decl::switch::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::groups::{self, ClusterHandler as _};
 use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT};
 use rs_matter::dm::devices::{
-    DEV_TYPE_AGGREGATOR, DEV_TYPE_BRIDGED_NODE, DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ON_OFF_PLUG_IN_UNIT,
+    DEV_TYPE_AGGREGATOR, DEV_TYPE_BRIDGED_NODE, DEV_TYPE_GENERIC_SWITCH, DEV_TYPE_ON_OFF_LIGHT,
+    DEV_TYPE_ON_OFF_PLUG_IN_UNIT,
 };
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::eth::EthNetwork;
@@ -46,6 +49,7 @@ use rs_matter::{DevCommData, Matter, clusters, devices, root_endpoint, with};
 
 use static_cell::StaticCell;
 
+use crate::buttons::{self, EventQueue, FIRST_BUTTON_ENDPOINT, SwitchEvent};
 use crate::commissioning::Commissioning;
 use crate::config::{Config, DeviceKind};
 use crate::hub::{Activity, HubClient, HubError, HubEvent};
@@ -100,6 +104,8 @@ pub struct Plan {
     pub hubs: Vec<Hub>,
     pub slots: Vec<Slot>,
     pub device_kind: DeviceKind,
+    /// The buttons' names, endpoints 2 onwards.
+    pub buttons: Vec<String>,
 }
 
 /// Why `run` returned without an error.
@@ -178,6 +184,11 @@ pub fn plan(config: &Config, state_dir: &Path) -> Result<Plan, String> {
         hubs,
         slots,
         device_kind: config.device_type,
+        buttons: config
+            .buttons
+            .iter()
+            .map(|b| b.trim().chars().take(MAX_LABEL).collect())
+            .collect(),
     })
 }
 
@@ -215,10 +226,12 @@ struct Shared {
     commands: Vec<CommandSlot>,
     /// Raised when a hub's activity list no longer matches the endpoints.
     restart: Notification,
+    buttons: Vec<String>,
+    button_events: EventQueue,
 }
 
 impl Shared {
-    fn new(slots: Vec<Slot>, hub_count: usize) -> Self {
+    fn new(slots: Vec<Slot>, hub_count: usize, buttons: Vec<String>) -> Self {
         Self {
             state: Mutex::new(BridgeState::new(slots, hub_count)),
             dirty: Notification::new(),
@@ -229,7 +242,15 @@ impl Shared {
                 })
                 .collect(),
             restart: Notification::new(),
+            buttons,
+            button_events: EventQueue::new(),
         }
+    }
+
+    /// The button an endpoint is, if it is one.
+    fn button(&self, endpoint: u16) -> Option<usize> {
+        let index = usize::from(endpoint.checked_sub(FIRST_BUTTON_ENDPOINT)?);
+        (index < self.buttons.len()).then_some(index)
     }
 
     fn with_state<R>(&self, f: impl FnOnce(&mut BridgeState) -> R) -> R {
@@ -265,8 +286,15 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Resul
             slot.label
         );
     }
-    let node = node(&plan.slots, plan.device_kind);
-    let shared = Shared::new(plan.slots, plan.hubs.len());
+    for (index, name) in plan.buttons.iter().enumerate() {
+        log::info!(
+            "endpoint {}: button \"{name}\" (command Button{})",
+            FIRST_BUTTON_ENDPOINT + index as u16,
+            index + 1
+        );
+    }
+    let node = node(&plan.slots, plan.device_kind, plan.buttons.len());
+    let shared = Shared::new(plan.slots, plan.hubs.len(), plan.buttons);
 
     let netif = crate::netif::LanNetif::new(crate::netif::wanted_from_env());
     let on_off_handler = OnOffHandler {
@@ -276,6 +304,11 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Resul
     let bridged_handler = BridgedHandler {
         dataver: Dataver::new_rand(&mut rand),
         shared: &shared,
+    };
+    let switch_handler = SwitchHandler {
+        dataver: Dataver::new_rand(&mut rand),
+        shared: &shared,
+        pressed: Mutex::new([false; buttons::MAX_BUTTONS]),
     };
 
     let matter = pin!(stack.run_eth(
@@ -295,7 +328,8 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Resul
             rand,
             node,
             &on_off_handler,
-            &bridged_handler
+            &bridged_handler,
+            &switch_handler
         ),
         kv,
         // No user task to run
@@ -306,6 +340,19 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Resul
     for (index, hub) in plan.hubs.iter().enumerate() {
         tasks.push(Box::pin(follow_hub(index, hub, &shared)));
         tasks.push(Box::pin(send_commands(index, hub, &shared)));
+    }
+    if !shared.buttons.is_empty() {
+        // hub_daemon gives a plugin its socket's path (docs/PLUGINS.md).
+        match std::env::var_os("HARMONY_SOCKET") {
+            Some(socket) => tasks.push(Box::pin(buttons::listen(
+                socket.into(),
+                shared.buttons.len(),
+                &shared.button_events,
+            ))),
+            None => log::warn!(
+                "buttons: HARMONY_SOCKET is not set (not run as a hub plugin): no key will press them"
+            ),
+        }
     }
 
     futures_lite::future::block_on(futures_lite::future::or(
@@ -454,9 +501,22 @@ const fn bridged_endpoint(id: u16, kind: DeviceKind) -> Endpoint<'static> {
     )
 }
 
-/// The node: root (0), Aggregator (1), then one endpoint per activity.
-fn node(slots: &[Slot], kind: DeviceKind) -> Node<'static> {
+const fn button_endpoint(id: u16) -> Endpoint<'static> {
+    Endpoint::new(
+        id,
+        devices!(DEV_TYPE_GENERIC_SWITCH, DEV_TYPE_BRIDGED_NODE),
+        clusters!(
+            desc::DescHandler::CLUSTER,
+            BridgedHandler::CLUSTER,
+            SwitchHandler::CLUSTER
+        ),
+    )
+}
+
+/// The node: root (0), Aggregator (1), the buttons (2 to 9), then one endpoint per activity.
+fn node(slots: &[Slot], kind: DeviceKind, button_count: usize) -> Node<'static> {
     let mut endpoints = vec![ROOT, AGGREGATOR];
+    endpoints.extend((0..button_count as u16).map(|i| button_endpoint(FIRST_BUTTON_ENDPOINT + i)));
     endpoints.extend(
         slots
             .iter()
@@ -474,6 +534,7 @@ fn data_model<'a>(
     node: Node<'static>,
     on_off_handler: &'a OnOffHandler<'a>,
     bridged_handler: &'a BridgedHandler<'a>,
+    switch_handler: &'a SwitchHandler<'a>,
 ) -> impl DataModel + 'a {
     let handler = EmptyHandler
         .chain(
@@ -489,9 +550,9 @@ fn data_model<'a>(
             |e, c| e == 1 && c == desc::DescHandler::CLUSTER.id,
             Async(desc::DescHandler::new_aggregator(Dataver::new_rand(&mut rand)).adapt()),
         )
-        // One handler per cluster serves all bridged endpoints.
+        // One handler per cluster serves all bridged endpoints: buttons and activities.
         .chain(
-            |e, c| e >= FIRST_ENDPOINT && c == desc::DescHandler::CLUSTER.id,
+            |e, c| e >= FIRST_BUTTON_ENDPOINT && c == desc::DescHandler::CLUSTER.id,
             Async(desc::DescHandler::new(Dataver::new_rand(&mut rand)).adapt()),
         )
         .chain(
@@ -503,8 +564,12 @@ fn data_model<'a>(
             Async(on_off::HandlerAdaptor(on_off_handler)),
         )
         .chain(
-            |e, c| e >= FIRST_ENDPOINT && c == BridgedHandler::CLUSTER.id,
+            |e, c| e >= FIRST_BUTTON_ENDPOINT && c == BridgedHandler::CLUSTER.id,
             Async(bridged::HandlerAdaptor(bridged_handler)),
+        )
+        .chain(
+            |e, c| e >= FIRST_BUTTON_ENDPOINT && c == SwitchHandler::CLUSTER.id,
+            Async(switch::HandlerAdaptor(switch_handler)),
         );
     (node, handler)
 }
@@ -641,20 +706,26 @@ impl bridged::ClusterHandler for BridgedHandler<'_> {
         self.dataver.changed();
     }
 
-    /// Whether the hub's event stream is connected.
+    /// Whether the hub's event stream is connected. A button is always there.
     fn reachable(&self, ctx: impl ReadContext) -> Result<bool, Error> {
+        if self.shared.button(ctx.attr().endpoint_id).is_some() {
+            return Ok(true);
+        }
         let state = self.shared.state.lock().unwrap();
         Ok(state
             .reachable(ctx.attr().endpoint_id)
             .ok_or(ErrorCode::EndpointNotFound)?)
     }
 
-    /// The name Home apps offer for the endpoint: the activity name.
+    /// The name Home apps offer for the endpoint: the activity's or the button's name.
     fn node_label<P: TLVBuilderParent>(
         &self,
         ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
     ) -> Result<P, Error> {
+        if let Some(index) = self.shared.button(ctx.attr().endpoint_id) {
+            return Ok(builder.set(&self.shared.buttons[index])?);
+        }
         let state = self.shared.state.lock().unwrap();
         let label = state
             .label(ctx.attr().endpoint_id)
@@ -678,6 +749,115 @@ impl bridged::ClusterHandler for BridgedHandler<'_> {
     ) -> Result<(), Error> {
         // Not in the command list above, so never invoked.
         Err(ErrorCode::CommandNotFound.into())
+    }
+}
+
+/// The Switch cluster of every button: a momentary switch that tells single, double and
+/// long presses apart (SPEC.md 3.6).
+struct SwitchHandler<'a> {
+    dataver: Dataver,
+    shared: &'a Shared,
+    /// CurrentPosition of each button: pressed or not.
+    pressed: Mutex<[bool; buttons::MAX_BUTTONS]>,
+}
+
+impl SwitchHandler<'_> {
+    fn emit(ctx: &impl HandlerContext, endpoint: u16, event: SwitchEvent) -> Result<(), Error> {
+        match event {
+            SwitchEvent::InitialPress => {
+                switch::InitialPress::emit_for(ctx, endpoint, |b| b.new_position(1)?.end())
+            }
+            SwitchEvent::LongPress => {
+                switch::LongPress::emit_for(ctx, endpoint, |b| b.new_position(1)?.end())
+            }
+            SwitchEvent::ShortRelease => {
+                switch::ShortRelease::emit_for(ctx, endpoint, |b| b.previous_position(1)?.end())
+            }
+            SwitchEvent::LongRelease => {
+                switch::LongRelease::emit_for(ctx, endpoint, |b| b.previous_position(1)?.end())
+            }
+            SwitchEvent::MultiPressOngoing(n) => {
+                switch::MultiPressOngoing::emit_for(ctx, endpoint, |b| {
+                    b.new_position(1)?
+                        .current_number_of_presses_counted(n)?
+                        .end()
+                })
+            }
+            SwitchEvent::MultiPressComplete(n) => {
+                switch::MultiPressComplete::emit_for(ctx, endpoint, |b| {
+                    b.previous_position(1)?
+                        .total_number_of_presses_counted(n)?
+                        .end()
+                })
+            }
+        }
+        .map(|_| ())
+    }
+}
+
+impl switch::ClusterHandler for SwitchHandler<'_> {
+    const CLUSTER: Cluster<'static> = switch::FULL_CLUSTER
+        .with_features(
+            switch::Feature::MOMENTARY_SWITCH.bits()
+                | switch::Feature::MOMENTARY_SWITCH_RELEASE.bits()
+                | switch::Feature::MOMENTARY_SWITCH_LONG_PRESS.bits()
+                | switch::Feature::MOMENTARY_SWITCH_MULTI_PRESS.bits(),
+        )
+        .with_attrs(with!(required; switch::AttributeId::MultiPressMax))
+        .with_cmds(with!());
+
+    fn dataver(&self) -> u32 {
+        self.dataver.get()
+    }
+
+    fn dataver_changed(&self) {
+        self.dataver.changed();
+    }
+
+    /// Sends Matter subscribers the events of the remote's key presses.
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+        loop {
+            self.shared.button_events.wake.wait().await;
+            loop {
+                let Some((endpoint, event, pressed)) =
+                    self.shared.button_events.events.lock().unwrap().pop_front()
+                else {
+                    break;
+                };
+                let index = usize::from(endpoint - FIRST_BUTTON_ENDPOINT);
+                let changed = {
+                    let mut all = self.pressed.lock().unwrap();
+                    std::mem::replace(&mut all[index], pressed) != pressed
+                };
+                if changed {
+                    self.dataver_changed();
+                    ctx.notify_attr_changed(
+                        endpoint,
+                        Self::CLUSTER.id,
+                        switch::AttributeId::CurrentPosition as _,
+                    );
+                }
+                if let Err(e) = Self::emit(&ctx, endpoint, event) {
+                    log::warn!("button event {event:?}: {e:?}");
+                }
+            }
+        }
+    }
+
+    fn number_of_positions(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+        Ok(2)
+    }
+
+    fn current_position(&self, ctx: impl ReadContext) -> Result<u8, Error> {
+        let index = self
+            .shared
+            .button(ctx.attr().endpoint_id)
+            .ok_or(ErrorCode::EndpointNotFound)?;
+        Ok(u8::from(self.pressed.lock().unwrap()[index]))
+    }
+
+    fn multi_press_max(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+        Ok(buttons::MULTI_PRESS_MAX)
     }
 }
 
@@ -725,7 +905,7 @@ mod tests {
         let plan = plan(&config, &dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!plan.slots.is_empty());
-        let shared = Shared::new(plan.slots.clone(), plan.hubs.len());
+        let shared = Shared::new(plan.slots.clone(), plan.hubs.len(), Vec::new());
 
         let mut tasks: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = Vec::new();
         for (index, hub) in plan.hubs.iter().enumerate() {

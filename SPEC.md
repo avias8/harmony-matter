@@ -118,6 +118,8 @@ Network, as found 2026-12-10 (`harmony-matter net-check` shows the current state
 - Each bridged endpoint: OnOff cluster, Bridged Device Basic Information (NodeLabel = activity
   name, Reachable = hub reachable), Descriptor.
 - Optional, later: one "Hub power" endpoint per hub (Off = power off). Not in v1.
+- Buttons (3.6): endpoints 2 to 9, one **Generic Switch** Bridged Node per configured button,
+  so they never collide with the activities (from 10) and never move.
 - Vendor ID **0xFFF1** (test), Product ID **0x8001**: the test device attestation certificate
   that ships with rs-matter is issued for exactly FFF1/8001, so another PID would fail
   attestation. Discriminator and passcode generated once and persisted (state directory, file
@@ -185,6 +187,27 @@ from `127.0.0.1` are always admin (API.md section 11).
 - Never log or print tokens, Matter passcodes after first display, or fabric keys.
 - Logs: concise, levels via env (`RUST_LOG`). On the hub, log to syslog or a small rotating file
   in `/tmp` (RAM), never to flash in a loop.
+
+### 3.6 Remote keys as buttons
+The stock hub sent the remote's home-control keys to a cloud gateway (SmartThings, for the
+Meross lamps and SwitchBot curtains of this home). Harmony-NG has no such integration, and
+the lights are already in Apple Home and Google Home, so the bridge hands the keys to them:
+- `buttons = ["Lights", "Theatre Curtain", ...]` in the config (at most 8): button N is
+  endpoint 1 + N, a Generic Switch with the Switch cluster's MomentarySwitch, Release,
+  LongPress and MultiPress features (MultiPressMax 2). NodeLabel is the button's name; it is
+  always Reachable. Home apps assign each press to scenes or devices.
+- The plugin manifest defines a "Matter buttons" device with the commands `Button1` to
+  `Button8` (keyCode `PLUGIN:harmony-matter:ButtonN`). Binding a remote key (Elite: `Ha1` to
+  `Ha4`) to one of them under the remote map's `"-1"` entry makes it work in every activity
+  and in Off (API.md 7.6).
+- `hub_daemon` sends each press as a datagram to the socket `HARMONY_SOCKET`, which the
+  plugin binds (docs/PLUGINS.md). Actions: `press`, `repeat`, `release`, `tap`.
+- Events: a press sends InitialPress; a release within 0.7 s ShortRelease, then
+  MultiPressComplete(1) when no second press starts within 0.4 s; a second press sends
+  InitialPress, MultiPressOngoing(2), and its release ShortRelease, MultiPressComplete(2).
+  Held 0.7 s: LongPress, then LongRelease. A held key with no repeat or release for 2 s is
+  released (the hub's own rule for lost releases).
+- Off the hub (no `HARMONY_SOCKET`) the buttons exist but nothing presses them.
 
 ## 4. Phases and acceptance
 

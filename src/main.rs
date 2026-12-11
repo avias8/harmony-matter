@@ -1,6 +1,7 @@
 //! harmony-matter: exposes Harmony-NG hub activities as Matter devices. See SPEC.md.
 
 mod bridge;
+mod buttons;
 mod commissioning;
 mod config;
 mod hub;
