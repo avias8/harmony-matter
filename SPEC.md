@@ -118,8 +118,9 @@ Network, as found 2026-12-10 (`harmony-matter net-check` shows the current state
 - Each bridged endpoint: OnOff cluster, Bridged Device Basic Information (NodeLabel = activity
   name, Reachable = hub reachable), Descriptor.
 - Optional, later: one "Hub power" endpoint per hub (Off = power off). Not in v1.
-- Buttons (3.6): endpoints 2 to 9, one **Generic Switch** Bridged Node per configured button,
+- Buttons (3.6): endpoints 2 to 8, one **Generic Switch** Bridged Node per configured button,
   so they never collide with the activities (from 10) and never move.
+- The Rocker (3.7): endpoint 9, a **Dimmer Switch** and **Window Covering Controller**.
 - Vendor ID **0xFFF1** (test), Product ID **0x8001**: the test device attestation certificate
   that ships with rs-matter is issued for exactly FFF1/8001, so another PID would fail
   attestation. Discriminator and passcode generated once and persisted (state directory, file
@@ -197,14 +198,14 @@ buttons in the Home apps.
 - Keys: the Harmony Companion, Elite and Ultimate Home (`/api/rf/status` models `companion`,
   `elite`, `ultimate_home`) have Light 1, Plug 1, Light 2, Plug 2 (`Ha1` to `Ha4`) and the
   dimmer rocker (`RockerUp`, `RockerDown`). Key N presses button N.
-- Buttons: endpoints 2 to 9, one Generic Switch Bridged Node each, with the Switch cluster's
+- Buttons: endpoints 2 to 8, one Generic Switch Bridged Node each, with the Switch cluster's
   MomentarySwitch, Release, LongPress and MultiPress features (MultiPressMax 2); NodeLabel is
   the button's name, always Reachable. Home apps assign each press to scenes or devices.
-  `buttons = [...]` in the config names them (at most 8); without it, on a hub with such a
+  `buttons = [...]` in the config names them (at most 7); without it, on a hub with such a
   remote, there are six, named after the keys' labels.
 - Setup (`remote_keys = true`, the default; only as a hub plugin, for the hub at
   `127.0.0.1`), at every start: the hub gets the plugin's "Matter buttons" device (manifest
-  `device_definition`, commands `Button1` to `Button8`, keyCode
+  `device_definition`, commands `Button1` to `Button7`, keyCode
   `PLUGIN:harmony-matter:ButtonN`, hidden on the remote) if it has none, and each key-map
   slot of such a remote gets its free keys bound to the device's buttons in its `"-1"` entry,
   so they work in every activity that does not bind them and in Off (API.md 7.6). A key the
@@ -227,6 +228,44 @@ buttons in the Home apps.
   "Dimmer +" as "Dimmer"). **Not yet checked:** a real key press. The hub had not heard from
   the Companion since `hub_rf` started (0 key events). Side note: the Companion's own activity
   keys are bound in the slot 2 map, not its own, so they may do nothing until that is sorted.
+
+### 3.7 The rocker as a dimmer
+The Home apps can give a button's presses only to scenes and on/off actions, so the Dimmer +
+and − buttons cannot dim a lamp or move a blind by degrees. Matter's own answer is a dimmer
+switch that sends commands to the devices it is bound to, as a wall switch does. The bridge
+has one, the Rocker, next to the two buttons, which stay.
+- Endpoint 9: device types Dimmer Switch (0x0104), Window Covering Controller (0x0203) and
+  Bridged Node; server clusters Descriptor, Identify, **Binding** and Bridged Device Basic
+  Information (NodeLabel "Dimmer"); client clusters OnOff, Level Control and Window
+  Covering. Present when there are at least six buttons and `rocker = true` (the default).
+- It follows buttons 5 and 6 (the `RockerUp` and `RockerDown` keys of 3.6): up brightens or
+  opens, down dims or closes. Each event goes to every device bound to endpoint 9, by the
+  binding's cluster:
+  - Level Control (also a binding without a cluster): a tap (ShortRelease) is
+    StepWithOnOff by 25 of 254 (about 10 %) in 0.3 s; a hold (LongPress) is MoveWithOnOff at
+    64 a second; its release (LongRelease) is StopWithOnOff.
+  - Window Covering: a tap reads CurrentPositionLiftPercent100ths and sends
+    GoToLiftPercentage 10 % further (all the way when the position is not known); a hold is
+    UpOrOpen or DownOrClose; its release is StopMotion.
+  - OnOff: up is On, down is Off.
+- The bridge opens a CASE session to each bound node itself (found over mDNS), so the bound
+  device's ACL must let the bridge's node operate it, which is what a controller writing the
+  binding does. One device that does not answer within 8 s does not hold up the others.
+- Group bindings are skipped with a warning for now (they need group keys and counters).
+- **Who writes the bindings:** Apple Home and Google Home do not configure bindings (Matter
+  1.4) and may hide the Rocker. Today that takes a controller that does, such as `chip-tool`
+  (`chip-tool binding write binding ...` on the bridge plus an ACL entry on the lamp or
+  blind). This is ahead of the Home apps on purpose; the two buttons keep working meanwhile.
+- **Checked** (`cargo test rocker_sim`): three Matter stacks in one process, the Rocker, a
+  node with a dimmable lamp and a blind, and a controller that commissions both, writes the
+  ACL and the two bindings. Taps, holds and releases go through the bridge's own sending
+  code, over CASE and (stub) mDNS, and the controller reads back the lamp's level and the
+  blind's position. **Not yet checked:** a real lamp or blind, and how each Home app shows
+  endpoint 9.
+- Size: sending commands brings in rs-matter's CASE initiator and IM client. The hub binary
+  went from 2,101,484 to 2,298,104 bytes and the plugin archive to 996,591 bytes, under the
+  hub's 1,048,576-byte upload limit (`PLUGIN_UPLOAD_MAX_BYTES`) with about 50 KB to spare.
+  The next large feature may need room made first.
 
 ## 4. Phases and acceptance
 

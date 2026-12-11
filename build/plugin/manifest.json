@@ -1,7 +1,7 @@
 {
   "id": "harmony-matter",
   "name": "Matter bridge (Apple Home, Google Home)",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "harmony-matter contributors",
   "description": "Shows this hub's activities in Apple Home and Google Home as Matter on/off devices, and the remote's keys as Matter buttons, locally, with no cloud.",
   "homepage": "https://github.com/avias8/harmony-matter",
@@ -40,10 +40,6 @@
       {
         "name": "Button7",
         "keyCode": "PLUGIN:harmony-matter:Button7"
-      },
-      {
-        "name": "Button8",
-        "keyCode": "PLUGIN:harmony-matter:Button8"
       }
     ]
   }

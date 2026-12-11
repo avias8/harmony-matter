@@ -43,6 +43,12 @@ long press does (a scene, a lamp, a curtain). Keys you bound to something else s
 are. Name the buttons with `buttons = ["Lights", "Curtain", ...]` in the plugin's
 `config.toml`, or turn the setup off with `remote_keys = false`.
 
+The dimmer rocker is also a real Matter dimmer switch, the "Dimmer" device: bound to a lamp, a
+tap dims or brightens it a step and holding keeps going until you let go; bound to blinds, a
+tap moves them a step and holding opens or closes them. Apple Home and Google Home cannot set
+up such bindings yet; a controller like `chip-tool` can (SPEC.md 3.7). Turn it off with
+`rocker = false`.
+
 ## Running the bridge on a hub (Harmony-NG plugin)
 
 The hub needs a Harmony-NG 6.18 kernel built with `CONFIG_IPV6=m`, because the release kernel
@@ -140,6 +146,9 @@ Tokens are never printed, logged or stored by this program. Do not put them in f
 - `src/secrets.rs`: token lookup. Platform specifics stay here.
 - `src/bridge.rs`: the Matter node (rs-matter): Aggregator, one bridged endpoint per activity,
   and the tasks that follow each hub and send it commands.
+- `src/buttons.rs`, `src/remote_keys.rs`: the remote's smart-home keys as Matter buttons.
+- `src/rocker.rs`: the dimmer rocker as a Matter dimmer switch; `src/rocker_sim.rs` tests it
+  against a simulated lamp and blind.
 - `src/state.rs`: what is shown as On, and how hub events and Matter commands change it.
 - `src/registry.rs`: the endpoint number of every activity, kept in the state directory.
 - `src/config.rs`: the configuration file.
@@ -153,7 +162,8 @@ Tokens are never printed, logged or stored by this program. Do not put them in f
 
 Built on [Harmony-NG](https://github.com/iranl/harmony-ng) by iranl and contributors (MIT), the
 open firmware that makes the hub's local API possible, and on
-[rs-matter](https://github.com/project-chip/rs-matter) (Apache-2.0 OR MIT).
+[rs-matter](https://github.com/project-chip/rs-matter) (Apache-2.0 OR MIT); `src/rocker_sim.rs`
+is adapted from rs-matter's binding test (Apache-2.0).
 Not affiliated with Logitech or the Connectivity Standards Alliance. The bridge uses the Matter
 test vendor id (0xFFF1) and is not certified, so the Home apps call it an uncertified accessory.
 
