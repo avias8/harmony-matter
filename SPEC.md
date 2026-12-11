@@ -306,6 +306,9 @@ both hubs; state stays correct when the physical remote is used; restart keeps p
   10–17 for the 8 activities and 2.2 MB RSS; `/data` keeps 3.9 MB free. The Theatre Hub kernel
   was installed the same way as hub 2's (both partitions now hold the IPv6 images; the other
   session's `hub_daemon`, `hub_rf` and `hub_btstack` builds in `/data` were not touched).
+  Tested on hardware with the bridge running (user, 2026-12-11): Play PS3 started from Apple
+  Home, the PS3 reconnected over Bluetooth, and both the real Sony BD remote and the Harmony
+  Ultimate's D-pad control the PS3 during Play PS3.
 - One bridge per hub (each exposes only its own activities, via localhost). Re-commission into
   Apple Home and Google Home; retire the PC bridge.
 

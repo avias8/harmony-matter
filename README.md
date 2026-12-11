@@ -18,7 +18,8 @@ Phase 1 in progress.
   Apple Home on the Theatre Hub on 2026-12-10.
 - Done: the bridge runs **on the hub itself** as a Harmony-NG plugin (needs a hub kernel with
   IPv6, see SPEC.md phase 2). The Theatre Hub has run it since 2026-12-11 with the pairing
-  moved over from the PC.
+  moved over from the PC. Tested alongside it on that hub: the PS3 over Bluetooth, driven by
+  both its own Sony BD remote and the Harmony Ultimate's D-pad.
 - Done: **Google Home** too, on the same bridge (multi-admin), since 2026-12-11.
 
 ### Adding it to Google Home as well
