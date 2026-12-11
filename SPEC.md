@@ -54,6 +54,23 @@ SSH: `ssh -i ~/.ssh/harmony_owner_ed25519 -o UserKnownHostsFile=~/.ssh/harmony_n
 Rust 1.100 stable (rustup), Docker Desktop (WSL2), Python 3.14, Git, OpenSSH, 7-Zip.
 32 GB RAM, 24 threads. Hyper-V Manager is **not** enabled.
 
+Network, as found 2026-12-10 (`harmony-matter net-check` shows the current state):
+- Two adapters on the home LAN: `Ethernet 2` (10.0.0.67, wired) and `MediaTek Wi-Fi 7`
+  (10.0.0.177). The bridge uses the wired one; `HARMONY_MATTER_INTERFACE` names another.
+- **IPv6 is unbound (`ms_tcpip6` off) on both LAN adapters.** Matter needs IPv6 (Apple's
+  controllers reach accessories over IPv6 link-local), so the bridge cannot be found until
+  "Internet Protocol Version 6 (TCP/IPv6)" is enabled on the adapter it uses. The user decides
+  (VPN is installed; IPv6 may have been turned off on purpose).
+- Virtual adapters are present (WSL vEthernet with a link-local IPv6 address, VPN adapters);
+  the bridge must never pick them.
+- Both LAN connections have the Windows network category **Public**.
+- UDP 5353 is already bound by Windows' own mDNS (`Dnscache`, svchost) and by another app.
+  rs-matter's built-in responder binds it too, with address reuse.
+- Windows Firewall: the first run of the bridge raised the "allow this app" prompt and the user
+  allowed it. That made two inbound Allow rules (TCP and UDP, Public profile) **for that one
+  executable path** (`target\debug\harmony-matter.exe`). A release build, or the installed
+  service of step 5, is another path and needs its own rule.
+
 ### Home ecosystems
 - Apple: **Apple TV is the Apple home hub** (confirmed by the user).
 - Google: a **Nest Hub Max** and **Nest Mini speakers**.
@@ -64,8 +81,17 @@ Rust 1.100 stable (rustup), Docker Desktop (WSL2), Python 3.14, Git, OpenSSH, 7-
 ## 3. Design
 
 ### 3.1 Stack
-- **rs-matter** (https://github.com/project-chip/rs-matter), crate 0.5.x (API unstable: pin an
-  exact version or git rev). Start from `examples/src/bin/bridge.rs` (Aggregator + Bridged Nodes).
+- **rs-matter** (https://github.com/project-chip/rs-matter), pinned to the release `=0.5.1`
+  (tag v0.5.1; the main branch has breaking changes after it). `src/bridge.rs` is adapted from
+  that tag's `examples/src/bin/bridge.rs` (Aggregator + Bridged Nodes).
+- rs-matter on Windows: its own adapter listing (`GenericNetifs`) reports no MAC address, misses
+  link-local IPv6 addresses and takes any adapter. `src/netif.rs` replaces it (Windows
+  `GetAdaptersAddresses`), choosing the wired LAN adapter, else Wi-Fi.
+- An unpaired bridge opens its commissioning window at start for 15 minutes. After that,
+  restart it to pair. rs-matter logs the setup code at each such start; the program silences
+  that log module and shows the code itself (first start, and `harmony-matter pairing-code`).
+- OnOff state changes that come from the hub reach Matter through `OnOffHooks::run` with
+  `OutOfBandMessage::Update(bool)`; the fake bridge already uses this path.
 - Async runtime: whatever rs-matter's examples use; keep the dependency set small.
 - HTTP/WS client to the hubs: plain HTTP (the hubs are plain HTTP on the LAN). Implemented by
   hand in `src/hub/` (HTTP/1.1 and RFC 6455 text frames) on `async-io`, the runtime of
@@ -84,8 +110,10 @@ Rust 1.100 stable (rustup), Docker Desktop (WSL2), Python 3.14, Git, OpenSSH, 7-
 - Each bridged endpoint: OnOff cluster, Bridged Device Basic Information (NodeLabel = activity
   name, Reachable = hub reachable), Descriptor.
 - Optional, later: one "Hub power" endpoint per hub (Off = power off). Not in v1.
-- Vendor ID **0xFFF1** (test), Product ID in the test range (e.g. 0x8000). Discriminator and
-  passcode generated once and persisted; never the spec's well-known defaults (20202021 etc.).
+- Vendor ID **0xFFF1** (test), Product ID **0x8001**: the test device attestation certificate
+  that ships with rs-matter is issued for exactly FFF1/8001, so another PID would fail
+  attestation. Discriminator and passcode generated once and persisted (state directory, file
+  `commissioning`); never the spec's well-known defaults (20202021, 3840).
 - Commissioning **on-network** (no BLE): print the QR payload and manual pairing code on first
   start and on demand (`harmony-matter pairing-code`). Must support **multi-admin** so Apple
   Home and Google Home both control the same bridge (commission into one, then "share" or open a

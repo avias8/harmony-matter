@@ -1,28 +1,52 @@
 //! harmony-matter: exposes Harmony-NG hub activities as Matter devices. See SPEC.md.
 
+mod bridge;
+mod commissioning;
 mod hub;
+mod netif;
 mod secrets;
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use futures_lite::future::block_on;
 
+use commissioning::Commissioning;
 use hub::{DEFAULT_PORT, HubClient, HubError};
 
 const USAGE: &str = "\
 usage:
+  harmony-matter bridge [--state-dir <dir>]
+      Run the Matter bridge (for now with three fake activities; no hub is contacted).
+      On a first start it prints the QR code and the manual pairing code.
+  harmony-matter pairing-code [--state-dir <dir>]
+      Print the QR code and the manual pairing code again.
+  harmony-matter net-check
+      Show the network adapters and whether the chosen one is ready for Matter.
   harmony-matter hub-check <host>... [--listen <seconds>]
       Read-only check of one or more hubs: status, activities, current activity,
       then live events for <seconds> (default 5). Never starts or stops anything.
 
+State (Matter pairings and the setup passcode) is kept in --state-dir, else in the
+directory named by HARMONY_MATTER_STATE, else in %LOCALAPPDATA%\\harmony-matter.
+The bridge uses the wired LAN adapter, else Wi-Fi; HARMONY_MATTER_INTERFACE names another.
 Hub tokens: environment variable HARMONY_TOKEN, else Windows Credential Manager
 generic credential `harmony-ng/<host>`.";
 
 fn main() -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        // rs-matter logs the setup passcode (as QR and pairing code) from this module at
+        // every start of an unpaired bridge. Keep it out of the log: `pairing-code` shows it.
+        .filter_module("rs_matter_node", log::LevelFilter::Warn)
+        // Memory bookkeeping, one line per allocation.
+        .filter_module("rs_matter_stack::bump", log::LevelFilter::Warn)
+        .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some("bridge") => state_dir(&args[1..]).and_then(|dir| bridge_command(&dir)),
+        Some("pairing-code") => state_dir(&args[1..]).and_then(|dir| pairing_code(&dir)),
+        Some("net-check") => net_check(),
         Some("hub-check") => hub_check(&args[1..]),
         _ => Err(USAGE.to_string()),
     };
@@ -31,6 +55,86 @@ fn main() -> ExitCode {
         Err(message) => {
             eprintln!("{message}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// The state directory: `--state-dir`, else `HARMONY_MATTER_STATE`, else the per-user default.
+fn state_dir(args: &[String]) -> Result<PathBuf, String> {
+    match args {
+        [] => {}
+        [flag, dir] if flag == "--state-dir" => return Ok(PathBuf::from(dir)),
+        _ => return Err(USAGE.to_string()),
+    }
+    if let Some(dir) = std::env::var_os("HARMONY_MATTER_STATE") {
+        return Ok(PathBuf::from(dir));
+    }
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+    };
+    base.map(|b| b.join("harmony-matter"))
+        .ok_or_else(|| "cannot find a state directory; pass --state-dir".to_string())
+}
+
+fn bridge_command(dir: &Path) -> Result<(), String> {
+    let (commissioning, created) = Commissioning::load_or_create(dir)
+        .map_err(|e| format!("state directory {}: {e}", dir.display()))?;
+    println!("State directory: {}", dir.display());
+    if created {
+        println!("New setup passcode generated. To add the bridge to a home, use:");
+        commissioning
+            .print_pairing_info(bridge::VENDOR_ID, bridge::PRODUCT_ID)
+            .map_err(|e| format!("pairing code: {e:?}"))?;
+    }
+    bridge::run(dir, &commissioning).map_err(|e| format!("bridge stopped: {e:?}"))
+}
+
+fn pairing_code(dir: &Path) -> Result<(), String> {
+    let (commissioning, _) = Commissioning::load_or_create(dir)
+        .map_err(|e| format!("state directory {}: {e}", dir.display()))?;
+    commissioning
+        .print_pairing_info(bridge::VENDOR_ID, bridge::PRODUCT_ID)
+        .map_err(|e| format!("pairing code: {e:?}"))
+}
+
+fn net_check() -> Result<(), String> {
+    let adapters = netif::adapters().map_err(|e| format!("cannot list network adapters: {e}"))?;
+    let wanted = netif::wanted_from_env();
+    let chosen = netif::choose(&adapters, wanted.as_deref());
+    for a in &adapters {
+        let mark = if chosen.is_some_and(|c| c.index == a.index) {
+            "*"
+        } else {
+            " "
+        };
+        let addrs: Vec<String> = a
+            .ipv4
+            .iter()
+            .map(|ip| ip.to_string())
+            .chain(a.ipv6.iter().map(|ip| ip.to_string()))
+            .collect();
+        println!(
+            "{mark} {:<38} {:<4} index {:<3} {}",
+            a.name,
+            if a.up { "up" } else { "down" },
+            a.index,
+            addrs.join(", ")
+        );
+    }
+    match chosen {
+        None => Err("no connected Ethernet or Wi-Fi adapter found for Matter".to_string()),
+        Some(a) if !a.has_ipv6() => Err(format!(
+            "\"{}\" has no IPv6 address. Matter needs IPv6: enable \"Internet Protocol Version 6 \
+             (TCP/IPv6)\" on this adapter.",
+            a.name
+        )),
+        Some(a) => {
+            println!("\"{}\" is ready for Matter.", a.name);
+            Ok(())
         }
     }
 }
