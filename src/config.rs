@@ -29,6 +29,9 @@ pub struct Config {
     /// On the hub: set up the remote's smart-home keys as buttons by itself (SPEC.md 3.6).
     #[serde(default = "yes")]
     pub remote_keys: bool,
+    /// Buttons 5 and 6 (the dimmer rocker) also drive bound lamps and blinds (SPEC.md 3.7).
+    #[serde(default = "yes")]
+    pub rocker: bool,
     #[serde(rename = "hub", default)]
     pub hubs: Vec<HubConfig>,
 }

@@ -14,10 +14,10 @@ use std::time::{Duration, Instant};
 
 use rs_matter::utils::sync::Notification;
 
-/// Endpoint of the first button: 2 to 9 sit between the Aggregator (1) and the activities
-/// (from 10), so they never move when activities come and go.
+/// Endpoint of the first button: 2 to 8 sit between the Aggregator (1) and the Rocker (9),
+/// before the activities (from 10), so they never move when activities come and go.
 pub const FIRST_BUTTON_ENDPOINT: u16 = 2;
-pub const MAX_BUTTONS: usize = 8;
+pub const MAX_BUTTONS: usize = 7;
 
 /// Most presses one multi-press counts: a single or a double press.
 pub const MULTI_PRESS_MAX: u8 = 2;
@@ -205,16 +205,24 @@ pub fn button_index(command: &str, count: usize) -> Option<usize> {
 pub struct EventQueue {
     pub events: Mutex<VecDeque<(u16, SwitchEvent, bool)>>,
     pub wake: Notification,
+    /// The rocker keys' events also go to the Rocker, when there is one.
+    pub rocker: Option<crate::rocker::RockerQueue>,
 }
 
 impl EventQueue {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(rocker: bool) -> Self {
+        Self {
+            rocker: rocker.then(crate::rocker::RockerQueue::new),
+            ..Self::default()
+        }
     }
 
     fn push(&self, index: usize, events: Vec<SwitchEvent>, pressed: bool) {
         if events.is_empty() {
             return;
+        }
+        if let Some(rocker) = &self.rocker {
+            rocker.push(index, &events);
         }
         let endpoint = FIRST_BUTTON_ENDPOINT + index as u16;
         let mut queue = self.events.lock().unwrap();

@@ -8,6 +8,7 @@ mod hub;
 mod netif;
 mod registry;
 mod remote_keys;
+mod rocker;
 mod secrets;
 mod state;
 

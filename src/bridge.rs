@@ -18,17 +18,21 @@ use rand::Rng;
 
 use rs_matter::basic_info::BasicInfoConfig;
 use rs_matter::crypto::{Crypto, default_crypto};
+use rs_matter::dm::clusters::binding::{self, BindingHandler, Bindings};
 use rs_matter::dm::clusters::decl::bridged_device_basic_information::{
     self as bridged, ClusterHandler as _, KeepActiveRequest,
 };
+use rs_matter::dm::clusters::decl::identify::ClusterHandler as _;
 use rs_matter::dm::clusters::decl::on_off::{self as on_off, ClusterHandler as _};
 use rs_matter::dm::clusters::decl::switch::{self, ClusterHandler as _};
+use rs_matter::dm::clusters::decl::{level_control, window_covering};
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::groups::{self, ClusterHandler as _};
+use rs_matter::dm::clusters::identify::IdentifyHandler;
 use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT};
 use rs_matter::dm::devices::{
-    DEV_TYPE_AGGREGATOR, DEV_TYPE_BRIDGED_NODE, DEV_TYPE_GENERIC_SWITCH, DEV_TYPE_ON_OFF_LIGHT,
-    DEV_TYPE_ON_OFF_PLUG_IN_UNIT,
+    DEV_TYPE_AGGREGATOR, DEV_TYPE_BRIDGED_NODE, DEV_TYPE_DIMMER_SWITCH, DEV_TYPE_GENERIC_SWITCH,
+    DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ON_OFF_PLUG_IN_UNIT, DEV_TYPE_WINDOW_COVERING_CONTROLLER,
 };
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::eth::EthNetwork;
@@ -54,6 +58,7 @@ use crate::commissioning::Commissioning;
 use crate::config::{Config, DeviceKind};
 use crate::hub::{Activity, HubClient, HubError, HubEvent};
 use crate::registry::{FIRST_ENDPOINT, Registry};
+use crate::rocker::{self, ROCKER_ENDPOINT};
 use crate::secrets;
 use crate::state::{BridgeState, HubCommand, Slot};
 
@@ -106,6 +111,8 @@ pub struct Plan {
     pub device_kind: DeviceKind,
     /// The buttons' names, endpoints 2 onwards.
     pub buttons: Vec<String>,
+    /// Whether the Rocker endpoint drives bound lamps and blinds from buttons 5 and 6.
+    pub rocker: bool,
 }
 
 /// Why `run` returned without an error.
@@ -204,6 +211,7 @@ pub fn plan(config: &Config, state_dir: &Path) -> Result<Plan, String> {
         hubs,
         slots,
         device_kind: config.device_type,
+        rocker: config.rocker && buttons.len() > rocker::DOWN_BUTTON,
         buttons: buttons
             .iter()
             .map(|b| b.trim().chars().take(MAX_LABEL).collect())
@@ -247,10 +255,11 @@ struct Shared {
     restart: Notification,
     buttons: Vec<String>,
     button_events: EventQueue,
+    rocker: bool,
 }
 
 impl Shared {
-    fn new(slots: Vec<Slot>, hub_count: usize, buttons: Vec<String>) -> Self {
+    fn new(slots: Vec<Slot>, hub_count: usize, buttons: Vec<String>, rocker: bool) -> Self {
         Self {
             state: Mutex::new(BridgeState::new(slots, hub_count)),
             dirty: Notification::new(),
@@ -262,7 +271,8 @@ impl Shared {
                 .collect(),
             restart: Notification::new(),
             buttons,
-            button_events: EventQueue::new(),
+            button_events: EventQueue::new(rocker),
+            rocker,
         }
     }
 
@@ -312,8 +322,19 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Resul
             index + 1
         );
     }
-    let node = node(&plan.slots, plan.device_kind, plan.buttons.len());
-    let shared = Shared::new(plan.slots, plan.hubs.len(), plan.buttons);
+    if plan.rocker {
+        log::info!(
+            "endpoint {ROCKER_ENDPOINT}: the rocker (buttons 5 and 6) for bound lamps and blinds"
+        );
+    }
+    let node = node(
+        &plan.slots,
+        plan.device_kind,
+        plan.buttons.len(),
+        plan.rocker,
+    );
+    let shared = Shared::new(plan.slots, plan.hubs.len(), plan.buttons, plan.rocker);
+    let bindings = Bindings::<{ rocker::MAX_BINDINGS }>::new();
 
     let netif = crate::netif::LanNetif::new(crate::netif::wanted_from_env());
     let on_off_handler = OnOffHandler {
@@ -348,7 +369,8 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Resul
             node,
             &on_off_handler,
             &bridged_handler,
-            &switch_handler
+            &switch_handler,
+            &bindings
         ),
         kv,
         // No user task to run
@@ -359,6 +381,14 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Resul
     for (index, hub) in plan.hubs.iter().enumerate() {
         tasks.push(Box::pin(follow_hub(index, hub, &shared)));
         tasks.push(Box::pin(send_commands(index, hub, &shared)));
+    }
+    if let Some(queue) = &shared.button_events.rocker {
+        tasks.push(Box::pin(rocker::run(
+            stack.matter(),
+            &crypto,
+            &bindings,
+            queue,
+        )));
     }
     if !shared.buttons.is_empty() {
         // hub_daemon gives a plugin its socket's path (docs/PLUGINS.md).
@@ -532,10 +562,36 @@ const fn button_endpoint(id: u16) -> Endpoint<'static> {
     )
 }
 
-/// The node: root (0), Aggregator (1), the buttons (2 to 9), then one endpoint per activity.
-fn node(slots: &[Slot], kind: DeviceKind, button_count: usize) -> Node<'static> {
+/// The Rocker: a dimmer switch and window covering controller. It serves Binding (where it
+/// sends to) and Identify, and is a client of OnOff, Level Control and Window Covering.
+const ROCKER: Endpoint<'static> = Endpoint::new_with_clients(
+    ROCKER_ENDPOINT,
+    devices!(
+        DEV_TYPE_DIMMER_SWITCH,
+        DEV_TYPE_WINDOW_COVERING_CONTROLLER,
+        DEV_TYPE_BRIDGED_NODE
+    ),
+    clusters!(
+        desc::DescHandler::CLUSTER,
+        IdentifyHandler::<()>::CLUSTER,
+        binding::CLUSTER,
+        BridgedHandler::CLUSTER
+    ),
+    &[
+        on_off::FULL_CLUSTER.id,
+        level_control::FULL_CLUSTER.id,
+        window_covering::FULL_CLUSTER.id,
+    ],
+);
+
+/// The node: root (0), Aggregator (1), the buttons (2 to 8), the Rocker (9), then one
+/// endpoint per activity.
+fn node(slots: &[Slot], kind: DeviceKind, button_count: usize, rocker: bool) -> Node<'static> {
     let mut endpoints = vec![ROOT, AGGREGATOR];
     endpoints.extend((0..button_count as u16).map(|i| button_endpoint(FIRST_BUTTON_ENDPOINT + i)));
+    if rocker {
+        endpoints.push(ROCKER);
+    }
     endpoints.extend(
         slots
             .iter()
@@ -554,6 +610,7 @@ fn data_model<'a>(
     on_off_handler: &'a OnOffHandler<'a>,
     bridged_handler: &'a BridgedHandler<'a>,
     switch_handler: &'a SwitchHandler<'a>,
+    bindings: &'a Bindings<{ rocker::MAX_BINDINGS }>,
 ) -> impl DataModel + 'a {
     let handler = EmptyHandler
         .chain(
@@ -589,6 +646,17 @@ fn data_model<'a>(
         .chain(
             |e, c| e >= FIRST_BUTTON_ENDPOINT && c == SwitchHandler::CLUSTER.id,
             Async(switch::HandlerAdaptor(switch_handler)),
+        )
+        .chain(
+            |e, c| e == ROCKER_ENDPOINT && c == IdentifyHandler::<()>::CLUSTER.id,
+            Async(IdentifyHandler::new(Dataver::new_rand(&mut rand)).adapt()),
+        )
+        .chain(
+            |e, c| e == ROCKER_ENDPOINT && c == binding::CLUSTER.id,
+            Async(
+                BindingHandler::new(Dataver::new_rand(&mut rand), ROCKER_ENDPOINT, bindings)
+                    .adapt(),
+            ),
         );
     (node, handler)
 }
@@ -727,7 +795,10 @@ impl bridged::ClusterHandler for BridgedHandler<'_> {
 
     /// Whether the hub's event stream is connected. A button is always there.
     fn reachable(&self, ctx: impl ReadContext) -> Result<bool, Error> {
-        if self.shared.button(ctx.attr().endpoint_id).is_some() {
+        let endpoint = ctx.attr().endpoint_id;
+        if self.shared.button(endpoint).is_some()
+            || (endpoint == ROCKER_ENDPOINT && self.shared.rocker)
+        {
             return Ok(true);
         }
         let state = self.shared.state.lock().unwrap();
@@ -744,6 +815,9 @@ impl bridged::ClusterHandler for BridgedHandler<'_> {
     ) -> Result<P, Error> {
         if let Some(index) = self.shared.button(ctx.attr().endpoint_id) {
             return Ok(builder.set(&self.shared.buttons[index])?);
+        }
+        if ctx.attr().endpoint_id == ROCKER_ENDPOINT && self.shared.rocker {
+            return Ok(builder.set("Dimmer")?);
         }
         let state = self.shared.state.lock().unwrap();
         let label = state
@@ -924,7 +998,7 @@ mod tests {
         let plan = plan(&config, &dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!plan.slots.is_empty());
-        let shared = Shared::new(plan.slots.clone(), plan.hubs.len(), Vec::new());
+        let shared = Shared::new(plan.slots.clone(), plan.hubs.len(), Vec::new(), false);
 
         let mut tasks: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = Vec::new();
         for (index, hub) in plan.hubs.iter().enumerate() {
