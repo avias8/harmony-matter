@@ -209,6 +209,17 @@ from `127.0.0.1` are always admin (API.md section 11).
    Living Room Hub once it has activities again.
 4. Multi-admin: add the same bridge to **Google Home** (needs a Google Home Developer Console
    project with a Matter integration for VID 0xFFF1 / the chosen PID, and a Google Matter hub).
+   **Done 2026-12-11** with the bridge on the Theatre Hub (confirmed by the user):
+   - Setup: a Developer Console integration "Control Bridge", VID 0xFFF1, PID 0x8001. Apple
+     Home's "Turn On Pairing Mode" opened an enhanced commissioning window, and the Google Home
+     app added the bridge with that code through the Nest Hub Max.
+   - Result: Google became fabric 3 next to Apple's two, and subscribed. A start of "Watch Apple
+     TV" from Google Home worked.
+   - Pairing log: Google's first attempt timed out after Add NOC and was rolled back by the
+     fail-safe; its retry completed. Google also read two attributes the bridge does not have
+     (General Commissioning attribute 12, and a Google vendor cluster); that did not stop it.
+   - The old Logitech-cloud "Harmony" link in Google Home (8 offline devices) was unlinked by
+     the user.
 5. Run as a Windows service or scheduled task at boot; Windows Firewall rules for the Matter
    port (UDP 5540) and mDNS. Investigate coexistence with Windows' own mDNS on 5353.
 

@@ -19,7 +19,18 @@ Phase 1 in progress.
 - Done: the bridge runs **on the hub itself** as a Harmony-NG plugin (needs a hub kernel with
   IPv6, see SPEC.md phase 2). The Theatre Hub has run it since 2026-12-11 with the pairing
   moved over from the PC.
-- Next: Google Home.
+- Done: **Google Home** too, on the same bridge (multi-admin), since 2026-12-11.
+
+### Adding it to Google Home as well
+
+Google Home accepts this uncertified bridge only for a Google account that declares it:
+1. In the [Google Home Developer Console](https://console.home.google.com), create a project and
+   add a Matter integration: type Control Bridge, Vendor ID `0xFFF1`, Product ID `0x8001`.
+2. In Apple Home, open the bridge's settings and choose **Turn On Pairing Mode**; it shows a new
+   one-time code. (Without Apple Home, the first pairing code works as long as the bridge has
+   no controller yet.)
+3. In the Google Home app, choose **+** › **Device** › **Matter-enabled device** and enter that
+   code. A Google Matter hub (Nest Hub, Nest Hub Max, ...) must be on the same network.
 
 ## Running the bridge on a hub (Harmony-NG plugin)
 
