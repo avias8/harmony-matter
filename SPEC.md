@@ -32,8 +32,9 @@ per hub; identify an activity by hub id (`hub_id` of `/api/status`) plus activit
 
 Hub hardware: Atheros AR9330, MIPS 24Kc, **32-bit big-endian**; uClibc 1.0.24 userland;
 ~41 MB RAM available; ~6.9 MB free flash in `/data` (overlay); `hub_daemon` already binds
-UDP 5353 (mDNS, advertises `_harmony-ng._tcp`). **The kernel has no IPv6** (built without
+UDP 5353 (mDNS, advertises `_harmony-ng._tcp`). **The release kernel has no IPv6** (built without
 it; see `/usr/lib/kernel6/modprobe.sh` comment about `net-pf-10`). Kernel modules are supported.
+Hub 2 runs an IPv6 build since 2026-12-11 (Phase 2); hub 1 still runs the release kernel.
 SSH: `ssh -i ~/.ssh/harmony_owner_ed25519 -o UserKnownHostsFile=~/.ssh/harmony_ng_known_hosts root@<ip>`.
 
 ### Harmony-NG API
@@ -218,9 +219,21 @@ both hubs; state stays correct when the physical remote is used; restart keeps p
 - Build the Harmony-NG 6.18 kernel with `CONFIG_IPV6=m` (module, so it loads only when used and
   does not slow Wi-Fi association) using the Harmony-NG repo's build (Bootlin toolchain), in
   Docker/WSL2. Same config otherwise; check the image still fits the flash layout.
-- Install on **hub 2 (10.0.0.121)** with `tools/install_kernel6.py --force`, only after the user
+- Install on **hub 2 (10.0.0.121)** with `tools/install_kernel6.py`, only after the user
   confirms. Verify `/proc/net/if_inet6`, link-local address on `ath0`, Wi-Fi connect time unchanged,
   all hub services healthy. Then hub 1.
+  `--force` is not needed: on a 6.18 hub the tool hashes the kernel and root partitions and
+  writes what differs from the images given with `--files`.
+  **Installed on hub 2 on 2026-12-11** (user's OK), from the v4.0.0 release's
+  `tools/install_kernel6.py --files <folder> --no-deploy`. The folder held the release's
+  `static/hub_util` and rescue scripts plus the IPv6 kernel and root images. The IPv6 build was
+  made with Ubuntu 24.04's gcc 12.4, the compiler of the release kernel (SHA-256: kernel
+  `981df91b…`, root `8a617d4c…`). Before: the hub's partitions held the v4.0.0 release images
+  exactly, so going back is the same tool with the release's own `kernel6` folder. After:
+  both partitions hash to the new images; `ipv6` loads at boot; `ath0` has a link-local
+  address, a SLAAC global address and a default route; `hub_daemon`, `hub_rf` and `hub_btstack`
+  run. Nothing new listens on IPv6 (SSH and 8089 stay IPv4 only). Not measured: Wi-Fi connect
+  time (the boot log reached "Device setup complete" at about 73 s).
 - Write up the change so it can be offered upstream to Harmony-NG (the user decides whether to post).
 
 ### Phase 3: bridge on the hub
@@ -235,9 +248,16 @@ both hubs; state stays correct when the physical remote is used; restart keeps p
   IPv6 yet): the binary starts, `net-check` picks `ath0` and reports the missing IPv6,
   `hub-check 127.0.0.1` reads the hub and follows `/ws` without a token (role admin), using
   1.8 MB of memory. The hub has about 41 MB of memory available and 7 MB of flash free.
-  Not yet done: the bridge itself on a hub (needs IPv6), its memory and CPU use there.
+  **Bridge run on hub 2 on 2026-12-11** (IPv6 kernel, from `/tmp`, 40 s, then removed with
+  its state): `net-check` says `ath0` is ready; the bridge reads the hub over 127.0.0.1
+  without a token (0 activities, so no devices), opens the commissioning window, publishes on
+  mDNS and follows `/ws`. 2.1 MB RSS, 6.5 MB virtual, 3 threads. Not yet done: commissioning it
+  from a phone, CPU use over time, a hub with activities.
 - mDNS: `hub_daemon` owns UDP 5353. Find a way to coexist (SO_REUSEPORT/REUSEADDR, or publish
   Matter's `_matter._tcp` / `_matterc._udp` records through the hub's own mDNS). Document the choice.
+  **Coexistence works as is** (checked 2026-12-11): rs-matter binds `[::]:5353` and `[::]:5540`
+  while `hub_daemon` keeps `0.0.0.0:5353`; both bind without errors. Not yet checked: that a
+  phone finds the bridge's records with `hub_daemon` answering on the same port.
 - Start at boot via the Harmony-NG mechanism (`init.sh` / `rcS.local`, or the plugin system:
   read Harmony-NG `docs/PLUGINS.md`); survive Harmony-NG updates (`update.sh`) or document how to
   re-install.
