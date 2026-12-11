@@ -13,9 +13,9 @@ Phase 1 in progress.
 - Done: hub client (list activities, current activity, `/ws` events, start activity, power off).
 - Done: Matter bridge, first with fake activities. Added to Apple Home from an iPhone on
   2026-12-10; toggles work.
-- Written, not yet tried in a Home app: the bridge serves the real activities of the hubs in
-  `config.toml`. On starts the activity, Off powers its hub off, and changes made with the
-  remote show up.
+- Done: the bridge serves the real activities of the hubs in `config.toml`. On starts the
+  activity, Off powers its hub off, and changes made with the remote show up. Confirmed in
+  Apple Home on the Theatre Hub on 2026-12-10.
 - Next: Google Home, then running at boot (SPEC.md phase 1 steps 4 and 5).
 
 ## Running the bridge on Windows

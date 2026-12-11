@@ -190,7 +190,7 @@ from `127.0.0.1` are always admin (API.md section 11).
 2. Matter bridge with fake activities: commission into **Apple Home** from an iPhone; toggles work.
    **Done 2026-12-10** (confirmed by the user). The pairing survives a restart.
 3. Wire to real hubs: Siri on/off starts/stops real activities; remote-initiated changes show up.
-   **Working 2026-12-10**, one check open (see the end of this item). Checked: unit tests, and read-only against both hubs (endpoints
+   **Done 2026-12-10** on the Theatre Hub (confirmed by the user). Checked: unit tests, and read-only against both hubs (endpoints
    planned, event streams followed, state agrees with `current_activity`). Confirmed by the
    user on 2026-12-10: the pairing survived the restart, the ten activities appear in Apple
    Home, On from Apple Home started "Watch Apple TV" on the Theatre Hub, and Off made the
@@ -200,8 +200,8 @@ from `127.0.0.1` are always admin (API.md section 11).
    hub, the bridge restarted itself and dropped their two endpoints (18 and 19, which stay
    retired). Also confirmed by the user on 2026-12-10: with the pause added on the hub, Off
    switches the projector off, and switching from one Theatre activity to another works.
-   Not yet checked: changes made with the remote showing up in Apple Home, and the Living
-   Room Hub once it has activities again.
+   Changes made with the physical remote show up in Apple Home. Not yet checked: the
+   Living Room Hub once it has activities again.
 4. Multi-admin: add the same bridge to **Google Home** (needs a Google Home Developer Console
    project with a Matter integration for VID 0xFFF1 / the chosen PID, and a Google Matter hub).
 5. Run as a Windows service or scheduled task at boot; Windows Firewall rules for the Matter
