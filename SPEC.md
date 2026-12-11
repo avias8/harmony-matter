@@ -271,6 +271,10 @@ has one, the Rocker, next to the two buttons, which stay.
   went from 2,101,484 to 2,298,104 bytes and the plugin archive to 996,591 bytes, under the
   hub's 1,048,576-byte upload limit (`PLUGIN_UPLOAD_MAX_BYTES`) with about 50 KB to spare.
   The next large feature may need room made first.
+- **Installed on the Theatre Hub on 2026-12-11** (0.3.0, user's OK): endpoint 9 came up
+  next to buttons 2 to 7 and activities 10 to 17, 2.3 MB RSS, no restarts; Apple (fabric 1)
+  and Google (fabric 3) subscribed again. The devices and both key maps were unchanged,
+  compared with copies taken just before. Nothing is bound to the Rocker yet.
 
 ## 4. Phases and acceptance
 
