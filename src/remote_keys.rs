@@ -13,11 +13,13 @@ use crate::hub::{HubClient, HubError};
 pub const PLUGIN_ID: &str = "harmony-matter";
 
 /// The smart-home keys, by the names the hub's key maps use, in button order: `Button1` is
-/// the first. The printed labels follow (Harmony-NG frontend remote-buttons.js).
+/// the first. The printed labels follow. The remote numbers the 2x2 pad down each column,
+/// lights (left) before plugs (right): `Ha2` is Light 2 and `Ha3` is Plug 1, as presses on
+/// a Companion showed (2026-12-11).
 pub const KEYS: [(&str, &str); 6] = [
     ("Ha1", "Light 1"),
-    ("Ha2", "Plug 1"),
-    ("Ha3", "Light 2"),
+    ("Ha2", "Light 2"),
+    ("Ha3", "Plug 1"),
     ("Ha4", "Plug 2"),
     ("RockerUp", "Dimmer +"),
     ("RockerDown", "Dimmer -"),
@@ -252,6 +254,17 @@ mod tests {
         assert_eq!(map["remote"], "Harmony Companion");
         // A second run changes nothing.
         assert!(bind_keys(&mut map, "9", 6).unwrap().is_empty());
+    }
+
+    #[test]
+    fn names_the_buttons_by_the_printed_labels() {
+        // The pad is numbered down each column: Ha2 is the second light, Ha3 the first plug.
+        assert_eq!(
+            default_names(),
+            [
+                "Light 1", "Light 2", "Plug 1", "Plug 2", "Dimmer +", "Dimmer -"
+            ]
+        );
     }
 
     #[test]
