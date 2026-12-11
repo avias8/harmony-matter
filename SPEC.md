@@ -198,7 +198,10 @@ buttons in the Home apps.
 - Keys: the Harmony Companion, Elite and Ultimate Home (`/api/rf/status` models `companion`,
   `elite`, `ultimate_home`) have Light 1, Light 2, Plug 1, Plug 2 (`Ha1` to `Ha4`: the 2x2
   pad numbered down each column, lights left, plugs right) and the dimmer rocker (`RockerUp`,
-  `RockerDown`). Key N presses button N.
+  `RockerDown`). Key N presses button N. The order was first assumed left to right (`Ha2` Plug 1,
+  `Ha3` Light 2); presses on the Theatre Hub's Companion on 2026-12-11 showed it runs down each
+  column, and that build (0.3.0 plus the fix, user's OK) was installed there the same day:
+  endpoint 3 is now "Light 2" and 4 "Plug 1", Apple and Google subscribed again.
 - Buttons: endpoints 2 to 8, one Generic Switch Bridged Node each, with the Switch cluster's
   MomentarySwitch, Release, LongPress and MultiPress features (MultiPressMax 2); NodeLabel is
   the button's name, always Reachable. Home apps assign each press to scenes or devices.
