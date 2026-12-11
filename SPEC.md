@@ -189,17 +189,28 @@ from `127.0.0.1` are always admin (API.md section 11).
   in `/tmp` (RAM), never to flash in a loop.
 
 ### 3.6 Remote keys as buttons
-The stock hub sent the remote's home-control keys to a cloud gateway (SmartThings, for the
+The stock hub sent the remote's smart-home keys to a cloud gateway (SmartThings, for the
 Meross lamps and SwitchBot curtains of this home). Harmony-NG has no such integration, and
-the lights are already in Apple Home and Google Home, so the bridge hands the keys to them:
-- `buttons = ["Lights", "Theatre Curtain", ...]` in the config (at most 8): button N is
-  endpoint 1 + N, a Generic Switch with the Switch cluster's MomentarySwitch, Release,
-  LongPress and MultiPress features (MultiPressMax 2). NodeLabel is the button's name; it is
-  always Reachable. Home apps assign each press to scenes or devices.
-- The plugin manifest defines a "Matter buttons" device with the commands `Button1` to
-  `Button8` (keyCode `PLUGIN:harmony-matter:ButtonN`). Binding a remote key (Elite: `Ha1` to
-  `Ha4`) to one of them under the remote map's `"-1"` entry makes it work in every activity
-  and in Off (API.md 7.6).
+the lights are already in Apple Home and Google Home, so the bridge hands the keys to them.
+It is set up by itself: on a hub whose remote has smart-home keys, the keys just show up as
+buttons in the Home apps.
+- Keys: the Harmony Companion, Elite and Ultimate Home (`/api/rf/status` models `companion`,
+  `elite`, `ultimate_home`) have Light 1, Plug 1, Light 2, Plug 2 (`Ha1` to `Ha4`) and the
+  dimmer rocker (`RockerUp`, `RockerDown`). Key N presses button N.
+- Buttons: endpoints 2 to 9, one Generic Switch Bridged Node each, with the Switch cluster's
+  MomentarySwitch, Release, LongPress and MultiPress features (MultiPressMax 2); NodeLabel is
+  the button's name, always Reachable. Home apps assign each press to scenes or devices.
+  `buttons = [...]` in the config names them (at most 8); without it, on a hub with such a
+  remote, there are six, named after the keys' labels.
+- Setup (`remote_keys = true`, the default; only as a hub plugin, for the hub at
+  `127.0.0.1`), at every start: the hub gets the plugin's "Matter buttons" device (manifest
+  `device_definition`, commands `Button1` to `Button8`, keyCode
+  `PLUGIN:harmony-matter:ButtonN`, hidden on the remote) if it has none, and each key-map
+  slot of such a remote gets its free keys bound to the device's buttons in its `"-1"` entry,
+  so they work in every activity that does not bind them and in Off (API.md 7.6). A key the
+  user bound is never changed. A map in the old layout, or with one activity and no `"-1"`
+  entry (where a `"-1"` entry would change which keys fall back to that activity), is left as
+  it is, with a warning in the log. A remote paired later is picked up at the next start.
 - `hub_daemon` sends each press as a datagram to the socket `HARMONY_SOCKET`, which the
   plugin binds (docs/PLUGINS.md). Actions: `press`, `repeat`, `release`, `tap`.
 - Events: a press sends InitialPress; a release within 0.7 s ShortRelease, then
@@ -207,7 +218,7 @@ the lights are already in Apple Home and Google Home, so the bridge hands the ke
   InitialPress, MultiPressOngoing(2), and its release ShortRelease, MultiPressComplete(2).
   Held 0.7 s: LongPress, then LongRelease. A held key with no repeat or release for 2 s is
   released (the hub's own rule for lost releases).
-- Off the hub (no `HARMONY_SOCKET`) the buttons exist but nothing presses them.
+- Off the hub (no `HARMONY_SOCKET`) configured buttons exist but nothing presses them.
 
 ## 4. Phases and acceptance
 

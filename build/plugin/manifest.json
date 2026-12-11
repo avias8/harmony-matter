@@ -26,9 +26,7 @@
       {
         "name": "Button4",
         "keyCode": "PLUGIN:harmony-matter:Button4"
-      }
-    ],
-    "optional_commands": [
+      },
       {
         "name": "Button5",
         "keyCode": "PLUGIN:harmony-matter:Button5"
@@ -36,7 +34,9 @@
       {
         "name": "Button6",
         "keyCode": "PLUGIN:harmony-matter:Button6"
-      },
+      }
+    ],
+    "optional_commands": [
       {
         "name": "Button7",
         "keyCode": "PLUGIN:harmony-matter:Button7"

@@ -372,6 +372,33 @@ impl HubClient {
         .await
     }
 
+    /// A GET whose answer is any JSON.
+    pub async fn get_value(&self, path: &str) -> Result<serde_json::Value, HubError> {
+        self.get(path).await
+    }
+
+    /// A POST of a JSON body. **This changes the hub's settings.**
+    pub async fn post_value(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, HubError> {
+        let text = body.to_string();
+        with_timeout(REQUEST_TIMEOUT, async {
+            let mut stream = self.connect().await?;
+            call(
+                &mut stream,
+                &self.host_header(),
+                self.bearer(),
+                "POST",
+                path,
+                Some(&text),
+            )
+            .await
+        })
+        .await
+    }
+
     pub async fn status(&self) -> Result<HubStatus, HubError> {
         self.get("/api/status").await
     }

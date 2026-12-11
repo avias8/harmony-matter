@@ -33,6 +33,16 @@ Google Home accepts this uncertified bridge only for a Google account that decla
 3. In the Google Home app, choose **+** › **Device** › **Matter-enabled device** and enter that
    code. A Google Matter hub (Nest Hub, Nest Hub Max, ...) must be on the same network.
 
+### The remote's smart-home keys
+
+On a hub, a Harmony Companion, Elite or Ultimate Home remote's smart-home keys (Light 1,
+Plug 1, Light 2, Plug 2, Dimmer + and −) show up in the Home apps as six buttons, with nothing
+to set up: the plugin adds a "Matter buttons" device to the hub and binds each free key to it,
+in every activity and in Off. In Apple Home, open a button and choose what a single, double or
+long press does (a scene, a lamp, a curtain). Keys you bound to something else stay as they
+are. Name the buttons with `buttons = ["Lights", "Curtain", ...]` in the plugin's
+`config.toml`, or turn the setup off with `remote_keys = false`.
+
 ## Running the bridge on a hub (Harmony-NG plugin)
 
 The hub needs a Harmony-NG 6.18 kernel built with `CONFIG_IPV6=m`, because the release kernel

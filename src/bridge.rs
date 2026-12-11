@@ -161,6 +161,26 @@ pub fn plan(config: &Config, state_dir: &Path) -> Result<Plan, String> {
         .save(state_dir)
         .map_err(|e| format!("endpoint registry: {e}"))?;
 
+    // Buttons: the configured ones; on a hub whose remote has smart-home keys, one per key
+    // when none are configured, with the keys bound to them (SPEC.md 3.6).
+    let mut buttons: Vec<String> = config.buttons.clone();
+    let on_hub = std::env::var_os("HARMONY_SOCKET").is_some();
+    if let Some(local) = hubs.iter().find(|h| h.client.host() == "127.0.0.1")
+        && on_hub
+        && config.remote_keys
+    {
+        let count = if buttons.is_empty() {
+            crate::remote_keys::KEYS.len()
+        } else {
+            buttons.len()
+        };
+        match futures_lite::future::block_on(crate::remote_keys::setup(&local.client, count)) {
+            Ok(true) if buttons.is_empty() => buttons = crate::remote_keys::default_names(),
+            Ok(_) => {}
+            Err(e) => log::warn!("remote keys: {e}"),
+        }
+    }
+
     let mut slots = Vec::new();
     for (index, hub_id) in hub_ids.iter().enumerate() {
         let Some(hub_id) = hub_id else { continue };
@@ -184,8 +204,7 @@ pub fn plan(config: &Config, state_dir: &Path) -> Result<Plan, String> {
         hubs,
         slots,
         device_kind: config.device_type,
-        buttons: config
-            .buttons
+        buttons: buttons
             .iter()
             .map(|b| b.trim().chars().take(MAX_LABEL).collect())
             .collect(),

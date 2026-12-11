@@ -26,6 +26,9 @@ pub struct Config {
     /// Names of the buttons the remote's keys press (SPEC.md 3.6): `Button1` is the first.
     #[serde(default)]
     pub buttons: Vec<String>,
+    /// On the hub: set up the remote's smart-home keys as buttons by itself (SPEC.md 3.6).
+    #[serde(default = "yes")]
+    pub remote_keys: bool,
     #[serde(rename = "hub", default)]
     pub hubs: Vec<HubConfig>,
 }
@@ -54,6 +57,10 @@ struct TokenConfig {
     credman: Option<String>,
     env: Option<String>,
     file: Option<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl HubConfig {
