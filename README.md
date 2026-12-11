@@ -23,8 +23,15 @@ Phase 1 in progress.
 
 ## Running the bridge on a hub (Harmony-NG plugin)
 
-The hub needs a Harmony-NG 6.18 kernel built with `CONFIG_IPV6=m` (the release kernel has no
-IPv6). Build the MIPS binary (below), then pack and install it:
+The hub needs a Harmony-NG 6.18 kernel built with `CONFIG_IPV6=m`, because the release kernel
+has no IPv6. The change is proposed upstream as
+[iranl/harmony-ng#438](https://github.com/iranl/harmony-ng/pull/438). Until a Harmony-NG release
+includes it, the [v0.1.0 release](https://github.com/avias8/harmony-matter/releases/tag/v0.1.0)
+has these files for hubs on Harmony-NG v4.0.0:
+- the IPv6 kernel and root image, with install and undo steps;
+- the ready-made plugin archive.
+
+To build the plugin yourself instead, build the MIPS binary (below), then pack it:
 
 ```
 sh build/plugin/pack.sh <MIPS harmony-matter binary> .     # makes harmony-matter.tar.gz (< 1 MB)
