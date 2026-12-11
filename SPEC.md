@@ -34,7 +34,7 @@ Hub hardware: Atheros AR9330, MIPS 24Kc, **32-bit big-endian**; uClibc 1.0.24 us
 ~41 MB RAM available; ~6.9 MB free flash in `/data` (overlay); `hub_daemon` already binds
 UDP 5353 (mDNS, advertises `_harmony-ng._tcp`). **The release kernel has no IPv6** (built without
 it; see `/usr/lib/kernel6/modprobe.sh` comment about `net-pf-10`). Kernel modules are supported.
-Hub 2 runs an IPv6 build since 2026-12-11 (Phase 2); hub 1 still runs the release kernel.
+Both hubs run an IPv6 build since 2026-12-11 (Phase 2).
 SSH: `ssh -i ~/.ssh/harmony_owner_ed25519 -o UserKnownHostsFile=~/.ssh/harmony_ng_known_hosts root@<ip>`.
 
 ### Harmony-NG API
@@ -261,6 +261,17 @@ both hubs; state stays correct when the physical remote is used; restart keeps p
 - Start at boot via the Harmony-NG mechanism (`init.sh` / `rcS.local`, or the plugin system:
   read Harmony-NG `docs/PLUGINS.md`); survive Harmony-NG updates (`update.sh`) or document how to
   re-install.
+  **Chosen: the plugin system** (`build/plugin/`). `hub_daemon` starts `bin/run` at boot,
+  restarts it when it exits, and keeps `/data/harmony/plugin-data/harmony-matter/` across plugin
+  and firmware updates. `bin/run` ignores the plugin socket argument and execs `harmony-matter
+  bridge` with that folder as its state. The archive is 913 KB, under the 1 MB upload limit.
+  **Installed on the Theatre Hub on 2026-12-11** (user's OK), after its IPv6 kernel. The PC
+  bridge's state was copied in first (byte-identical), so the hub serves the node Apple Home
+  paired on 2026-12-10. Within seconds of the start, the Apple home hub found it at its new
+  address over mDNS and subscribed. The log shows "Device is already commissioned", endpoints
+  10–17 for the 8 activities and 2.2 MB RSS; `/data` keeps 3.9 MB free. The Theatre Hub kernel
+  was installed the same way as hub 2's (both partitions now hold the IPv6 images; the other
+  session's `hub_daemon`, `hub_rf` and `hub_btstack` builds in `/data` were not touched).
 - One bridge per hub (each exposes only its own activities, via localhost). Re-commission into
   Apple Home and Google Home; retire the PC bridge.
 

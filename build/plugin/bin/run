@@ -1,0 +1,11 @@
+#!/bin/sh
+# Started by hub_daemon (docs/PLUGINS.md) with its plugin socket as $1: the bridge takes no
+# commands from it. The pairing and the endpoint numbers live in HARMONY_PLUGIN_DATA, which
+# survives plugin and firmware updates.
+D="${HARMONY_PLUGIN_DATA:-/data/harmony/plugin-data/harmony-matter}"
+mkdir -p "$D" || exit 1
+if [ ! -f "$D/config.toml" ]; then
+    printf 'device_type = "plug"\n\n[[hub]]\nlabel = "This hub"\nhost = "127.0.0.1"\n' > "$D/config.toml.new" &&
+        mv -f "$D/config.toml.new" "$D/config.toml"
+fi
+exec "$(dirname "$0")/harmony-matter" bridge --state-dir "$D" --config "$D/config.toml"

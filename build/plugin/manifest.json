@@ -1,0 +1,10 @@
+{
+  "id": "harmony-matter",
+  "name": "Matter bridge (Apple Home, Google Home)",
+  "version": "0.1.0",
+  "author": "harmony-matter contributors",
+  "description": "Shows this hub's activities in Apple Home and Google Home as Matter on/off devices, locally, with no cloud.",
+  "homepage": "https://github.com/avias8/harmony-matter",
+  "entrypoint": "bin/run",
+  "min_harmony_version": "4.0.0"
+}

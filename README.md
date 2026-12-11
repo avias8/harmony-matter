@@ -16,7 +16,32 @@ Phase 1 in progress.
 - Done: the bridge serves the real activities of the hubs in `config.toml`. On starts the
   activity, Off powers its hub off, and changes made with the remote show up. Confirmed in
   Apple Home on the Theatre Hub on 2026-12-10.
-- Next: Google Home, then running at boot (SPEC.md phase 1 steps 4 and 5).
+- Done: the bridge runs **on the hub itself** as a Harmony-NG plugin (needs a hub kernel with
+  IPv6, see SPEC.md phase 2). The Theatre Hub has run it since 2026-12-11 with the pairing
+  moved over from the PC.
+- Next: Google Home.
+
+## Running the bridge on a hub (Harmony-NG plugin)
+
+The hub needs a Harmony-NG 6.18 kernel built with `CONFIG_IPV6=m` (the release kernel has no
+IPv6). Build the MIPS binary (below), then pack and install it:
+
+```
+sh build/plugin/pack.sh <MIPS harmony-matter binary> .     # makes harmony-matter.tar.gz (< 1 MB)
+```
+
+Upload `harmony-matter.tar.gz` in the hub's web UI (Plugins & Marketplace, Upload Archive).
+Alternatively, POST it to `/api/plugins/install` as `{"sha256": ..., "archive_base64": ...}`.
+`hub_daemon` then starts it at every boot and restarts it if it stops. The plugin reaches the hub
+over 127.0.0.1, so it needs no token.
+
+- State: `/data/harmony/plugin-data/harmony-matter/` (kept across plugin and firmware updates;
+  uninstalling the plugin deletes it). `config.toml` there is written on the first start.
+- Log: `/tmp/plugins/harmony-matter.log` (RAM). The first start prints the pairing QR code there.
+- To move an existing pairing from a PC: stop the PC bridge for good, and copy its `kv`,
+  `commissioning` and `endpoints` into that folder before installing. The hub then serves the
+  same Matter node, and the Home apps find it at its new address without pairing again.
+- Two bridges with the same state must never run at once.
 
 ## Running the bridge on Windows
 
