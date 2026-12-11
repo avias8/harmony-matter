@@ -1,0 +1,192 @@
+# harmony-matter: spec
+
+A small Rust program that exposes Harmony-NG hub activities as **Matter** devices, so that
+**Apple Home / Siri** and **Google Home / Assistant** control them locally, with no Home
+Assistant and no cloud.
+
+Status: draft v1 (2026-12-10). Owner: the household's admin (the user). Implementer: an agent working from this spec.
+
+---
+
+## 1. Goal
+
+"Hey Siri, turn on Play Xbox" or "Hey Google, turn off Watch Apple TV" works with:
+- no cloud service in the control path (no Logitech, no Home Assistant, no Cloud Run);
+- one small Rust program on the local network;
+- in the end, that program running **on the Harmony hubs themselves**.
+
+## 2. Current environment (facts, checked 2026-12-10)
+
+### Hubs (Harmony-NG 4.0.0, Linux 6.18.65-harmony)
+| | Hub 1: **Theatre Hub** (Theatre room) | Hub 2: **Living Room Hub** (Living Room) |
+|---|---|---|
+| IP (DHCP, reservation recommended) | 10.0.0.245 | 10.0.0.121 |
+| Hardware | Harmony Hub, skin 97 | Harmony Hub "Creemore", skin 106 |
+| Token (Admin PAT, named "Home Assistant") | Windows Credential Manager target `harmony-ng/10.0.0.245` | `harmony-ng/10.0.0.121` |
+| Rollback backup | `../harmony-hub-v4.0.0/backups/10.0.0.245-20261210-194429` | `../harmony-hub-v4.0.0/backups/10.0.0.121-20261210-200342` |
+
+Hub 1's activities today: Watch Apple TV, Play Switch 2, Play Xbox, SAT/CAT TV, SA/CD,
+Listen to Vinyls, Control the Sony Reciever, Play PS3. Hub 2's activities today: Watch TV,
+Watch Apple TV. Activity ids are small numbers as strings ("1", "2", ...) and are only unique
+per hub; identify an activity by hub id (`hub_id` of `/api/status`) plus activity id.
+
+Hub hardware: Atheros AR9330, MIPS 24Kc, **32-bit big-endian**; uClibc 1.0.24 userland;
+~41 MB RAM available; ~6.9 MB free flash in `/data` (overlay); `hub_daemon` already binds
+UDP 5353 (mDNS, advertises `_harmony-ng._tcp`). **The kernel has no IPv6** (built without
+it; see `/usr/lib/kernel6/modprobe.sh` comment about `net-pf-10`). Kernel modules are supported.
+SSH: `ssh -i ~/.ssh/harmony_owner_ed25519 -o UserKnownHostsFile=~/.ssh/harmony_ng_known_hosts root@<ip>`.
+
+### Harmony-NG API
+- REST + WebSocket on port **8089**; OpenAPI spec and full docs in the Harmony-NG repo:
+  `docs/API.md` (https://github.com/iranl/harmony-ng). **Read it; do not guess routes.**
+- Login is **on** for both hubs. Send `Authorization: Bearer pat_…`. Requests without it get 401.
+- Known routes: `GET /api/status`, `GET /api/auth/me`, `GET /api/activities`,
+  `GET /api/current_activity`, `/ws` (live events; the first frame is a `snapshot`, then
+  `activity_state` and `config_changed` pushes). Start: `POST /api/activity` with
+  `{"activity":"<id>"}`; power off: `POST /api/poweroff` with `{}` (both JSON only; a request
+  during a transition is queued by the hub, answer `state: "queued"`).
+- Every route the bridge uses is open to the `user` role (API.md 11.5), so a `user` token would
+  be enough; today's tokens are admin.
+- Each API answer closes its connection; at most 16 WebSocket clients and 8 request workers per hub.
+- The tokens in Credential Manager are stored as UTF-16 text (36 characters).
+
+### PC (Windows 11 Pro)
+Rust 1.100 stable (rustup), Docker Desktop (WSL2), Python 3.14, Git, OpenSSH, 7-Zip.
+32 GB RAM, 24 threads. Hyper-V Manager is **not** enabled.
+
+### Home ecosystems
+- Apple: **Apple TV is the Apple home hub** (confirmed by the user).
+- Google: a **Nest Hub Max** and **Nest Mini speakers**.
+  Both kinds can act as Google Matter hubs for Matter-over-Wi-Fi/Ethernet devices; check Google's
+  current list (https://support.google.com/googlehome/answer/12391458) for the exact models.
+- Out of scope for v1: Meross MSH400 (HomeKit-only), SwitchBot Hub Mini, SwitchBot Universal Remote.
+
+## 3. Design
+
+### 3.1 Stack
+- **rs-matter** (https://github.com/project-chip/rs-matter), crate 0.5.x (API unstable: pin an
+  exact version or git rev). Start from `examples/src/bin/bridge.rs` (Aggregator + Bridged Nodes).
+- Async runtime: whatever rs-matter's examples use; keep the dependency set small.
+- HTTP/WS client to the hubs: plain HTTP (the hubs are plain HTTP on the LAN). Implemented by
+  hand in `src/hub/` (HTTP/1.1 and RFC 6455 text frames) on `async-io`, the runtime of
+  rs-matter's examples, so no second runtime and no HTTP/WebSocket crates are pulled in.
+- One crate, one binary `harmony-matter`. Code must build for:
+  - `x86_64-pc-windows-msvc` (phase 1 runtime),
+  - `x86_64-unknown-linux-gnu` (dev/test, Docker),
+  - `mips-unknown-linux-musl` (phase 3; tier 3: nightly + `-Zbuild-std`, static).
+  Keep platform specifics (secret lookup, service install) behind small modules.
+
+### 3.2 Matter model
+- One Matter node (the bridge): endpoint 0 (root), endpoint 1 **Aggregator**, then one
+  **Bridged Node** endpoint per activity, device type **On/Off Plug-in Unit** (Google shows it
+  as an Outlet; Apple as an Outlet/Switch). Make the device type a config option
+  (`plug` | `light`) in case one ecosystem presents it better.
+- Each bridged endpoint: OnOff cluster, Bridged Device Basic Information (NodeLabel = activity
+  name, Reachable = hub reachable), Descriptor.
+- Optional, later: one "Hub power" endpoint per hub (Off = power off). Not in v1.
+- Vendor ID **0xFFF1** (test), Product ID in the test range (e.g. 0x8000). Discriminator and
+  passcode generated once and persisted; never the spec's well-known defaults (20202021 etc.).
+- Commissioning **on-network** (no BLE): print the QR payload and manual pairing code on first
+  start and on demand (`harmony-matter pairing-code`). Must support **multi-admin** so Apple
+  Home and Google Home both control the same bridge (commission into one, then "share" or open a
+  commissioning window from the other).
+- Persist fabrics, ACLs, counters and IDs to a small on-disk store (config dir on Windows,
+  `/data/harmony-matter/` on the hub). Survives restarts and upgrades.
+
+### 3.3 Behaviour
+- Activities on one hub are **mutually exclusive**:
+  - OnOff → On: start that activity on its hub.
+  - OnOff → Off: power the hub off **only if** that activity is the hub's current activity;
+    otherwise just report Off.
+  - After any change, all endpoints of that hub reflect the hub's real current activity.
+- **State comes from the hub, not from guesses.** Subscribe to each hub's `/ws` events; on
+  connect and reconnect, read `current_activity`. Activity changes from the physical remote,
+  the web UI or another app must appear in Apple Home and Google Home within ~1 s.
+- Hub unreachable: mark its endpoints Reachable=false; reconnect with backoff (cap ~30 s).
+- Activity list changes (added/renamed/removed on the hub): re-read on reconnect and on a
+  relevant WS event; add/remove bridged endpoints without a restart if rs-matter allows,
+  else restart cleanly. Endpoint IDs must stay stable per activity ID (persist the mapping)
+  so Home apps keep names, rooms and automations.
+- Names: NodeLabel = activity name, prefixed by a per-hub label from config only if two hubs
+  share an activity name.
+- Commands are idempotent and serialised per hub (no overlapping starts).
+
+### 3.4 Configuration
+TOML file, e.g.:
+```toml
+device_type = "plug"          # plug | light
+[[hub]]
+label = "Theatre Hub"
+room = "Theatre"
+host = "10.0.0.245"
+token = { credman = "harmony-ng/10.0.0.245" }   # Windows; or { env = "HUB1_TOKEN" } or { file = "/data/harmony-matter/token" }
+[[hub]]
+label = "Living Room Hub"
+room = "Living Room"
+host = "10.0.0.121"
+token = { credman = "harmony-ng/10.0.0.121" }
+```
+On the hub itself (phase 3) the bridge talks to `127.0.0.1:8089` and needs no token: requests
+from `127.0.0.1` are always admin (API.md section 11).
+
+### 3.5 Secrets and logging
+- Never log or print tokens, Matter passcodes after first display, or fabric keys.
+- Logs: concise, levels via env (`RUST_LOG`). On the hub, log to syslog or a small rotating file
+  in `/tmp` (RAM), never to flash in a loop.
+
+## 4. Phases and acceptance
+
+### Phase 1: bridge on the PC (Windows)
+1. Hub client: list activities, read current activity, follow `/ws`, start activity, power off.
+   Unit tests against recorded responses; an integration test behind a flag against the real hubs.
+2. Matter bridge with fake activities: commission into **Apple Home** from an iPhone; toggles work.
+3. Wire to real hubs: Siri on/off starts/stops real activities; remote-initiated changes show up.
+4. Multi-admin: add the same bridge to **Google Home** (needs a Google Home Developer Console
+   project with a Matter integration for VID 0xFFF1 / the chosen PID, and a Google Matter hub).
+5. Run as a Windows service or scheduled task at boot; Windows Firewall rules for the Matter
+   port (UDP 5540) and mDNS. Investigate coexistence with Windows' own mDNS on 5353.
+
+Acceptance: from a cold PC boot, Siri and Google Assistant can start and stop every activity on
+both hubs; state stays correct when the physical remote is used; restart keeps pairings.
+
+### Phase 2: IPv6 on the hub kernel (hub 2 first)
+- Build the Harmony-NG 6.18 kernel with `CONFIG_IPV6=m` (module, so it loads only when used and
+  does not slow Wi-Fi association) using the Harmony-NG repo's build (Bootlin toolchain), in
+  Docker/WSL2. Same config otherwise; check the image still fits the flash layout.
+- Install on **hub 2 (10.0.0.121)** with `tools/install_kernel6.py --force`, only after the user
+  confirms. Verify `/proc/net/if_inet6`, link-local address on `ath0`, Wi-Fi connect time unchanged,
+  all hub services healthy. Then hub 1.
+- Write up the change so it can be offered upstream to Harmony-NG (the user decides whether to post).
+
+### Phase 3: bridge on the hub
+- Cross-compile for `mips-unknown-linux-musl` (big-endian), static, `opt-level="z"`, LTO,
+  `panic="abort"`, stripped. Budget: binary < 2 MB, RSS < 8 MB, idle CPU ~0%.
+- mDNS: `hub_daemon` owns UDP 5353. Find a way to coexist (SO_REUSEPORT/REUSEADDR, or publish
+  Matter's `_matter._tcp` / `_matterc._udp` records through the hub's own mDNS). Document the choice.
+- Start at boot via the Harmony-NG mechanism (`init.sh` / `rcS.local`, or the plugin system:
+  read Harmony-NG `docs/PLUGINS.md`); survive Harmony-NG updates (`update.sh`) or document how to
+  re-install.
+- One bridge per hub (each exposes only its own activities, via localhost). Re-commission into
+  Apple Home and Google Home; retire the PC bridge.
+
+## 5. Guardrails for whoever implements this
+- **Never** reflash, factory-reset, reboot or change Wi-Fi on a hub, or change hub settings
+  (users, tokens, MQTT, legacy port), without the user's explicit OK for that action.
+- Ask the user before the first live activity start (it switches real equipment on).
+- Do not revoke, print, commit or log the hub tokens. Read them from Credential Manager or env.
+- Do not publish anything (GitHub issues, PRs, posts) without the user's OK.
+- Keep the repo in this folder (`harmony-matter/`), under git; commit small, working steps.
+- When a fact in this spec turns out wrong, fix the spec in the same commit.
+
+## 6. Decisions and open questions
+
+Decided (2026-12-10):
+- Apple home hub: the Apple TV.
+- Google: a **Nest Hub Max** (Google Matter hub) and Nest Mini speakers.
+- Hub 1 = **Theatre Hub**, room **Theatre**. Hub 2 = **Living Room Hub**, room **Living Room**.
+  Both hubs' activities are exposed. Matter has no "room" field a bridge can set for Apple or
+  Google; the user assigns rooms in each app. So use `room` for docs/naming only, and give the
+  bridged endpoints NodeLabels that read well in each room (the activity name).
+
+Open (ask the user when they block you):
+1. Plug vs light presentation, once both are tried in each app.

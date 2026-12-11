@@ -1,0 +1,13 @@
+# Build output
+/target/
+
+# Local state and secrets: Matter fabrics, keys, passcode, hub tokens, local config
+/state/
+/data/
+*.local.toml
+.env
+.env.*
+*.token
+*.key
+*.pem
+*.log
