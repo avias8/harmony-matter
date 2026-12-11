@@ -239,12 +239,71 @@ impl EventQueue {
 struct Datagram {
     command: String,
     action: String,
+    /// The code typed in the hub's pairing dialog (`finish_pair`).
+    #[serde(default)]
+    pin: Option<serde_json::Value>,
+}
+
+/// The hub's pairing dialog (docs/PLUGINS.md, Pairing Protocol): the plugin answers in
+/// `<socket>.status`, written whole with a rename.
+fn pairing(
+    d: &Datagram,
+    socket: &std::path::Path,
+    controller: Option<&crate::controller::Controller>,
+) {
+    let (ok, stage, message) = match (d.action.as_str(), controller) {
+        (_, None) => (
+            false,
+            "error",
+            "Pairing is off: the Rocker is turned off (rocker = false)".to_string(),
+        ),
+        ("start_pair", Some(_)) => (
+            true,
+            "pin_required",
+            "Enter the Matter pairing code of the lamp or blind. In Apple Home: the device's \
+             Accessory Settings, Turn On Pairing Mode."
+                .to_string(),
+        ),
+        ("finish_pair", Some(c)) => {
+            let code = match &d.pin {
+                Some(serde_json::Value::String(s)) => s.clone(),
+                Some(v) => v.to_string(),
+                None => String::new(),
+            };
+            match c.request(&code) {
+                Ok(()) => (
+                    true,
+                    "pairing",
+                    "Pairing started. It takes up to a minute; the plugin log says when the \
+                     Dimmer controls the device."
+                        .to_string(),
+                ),
+                Err(e) => (false, "error", format!("{e}: check the code")),
+            }
+        }
+        (other, _) => (false, "error", format!("unknown pairing action {other}")),
+    };
+    let status = serde_json::json!({
+        "ok": ok, "action": d.action, "stage": stage, "message": message, "paired": false,
+    });
+    let path = socket.with_extension("status");
+    let tmp = socket.with_extension("status.tmp");
+    if let Err(e) =
+        std::fs::write(&tmp, status.to_string()).and_then(|()| std::fs::rename(&tmp, &path))
+    {
+        log::warn!("pairing: cannot write {}: {e}", path.display());
+    }
 }
 
 /// Reads the hub's datagrams on the plugin socket and turns them into switch events.
 /// Never returns.
 #[cfg(unix)]
-pub async fn listen(socket: std::path::PathBuf, count: usize, queue: &EventQueue) {
+pub async fn listen(
+    socket: std::path::PathBuf,
+    count: usize,
+    queue: &EventQueue,
+    controller: Option<&crate::controller::Controller>,
+) {
     use async_io::{Async, Timer};
     use futures_lite::future;
     use std::os::unix::net::UnixDatagram;
@@ -277,6 +336,7 @@ pub async fn listen(socket: std::path::PathBuf, count: usize, queue: &EventQueue
         let now = Instant::now();
         match received {
             Some(Ok(n)) => match serde_json::from_slice::<Datagram>(&buf[..n]) {
+                Ok(d) if d.command == "pair" => pairing(&d, &socket, controller),
                 Ok(d) => match (button_index(&d.command, count), Action::parse(&d.action)) {
                     (Some(i), Some(action)) => {
                         let events = buttons[i].input(action, now);
@@ -298,7 +358,12 @@ pub async fn listen(socket: std::path::PathBuf, count: usize, queue: &EventQueue
 
 /// No plugin socket off Unix: the buttons exist but nothing presses them.
 #[cfg(not(unix))]
-pub async fn listen(socket: std::path::PathBuf, _count: usize, _queue: &EventQueue) {
+pub async fn listen(
+    socket: std::path::PathBuf,
+    _count: usize,
+    _queue: &EventQueue,
+    _controller: Option<&crate::controller::Controller>,
+) {
     log::warn!(
         "buttons: {} not used: plugin sockets need a Unix system (the hub)",
         socket.display()

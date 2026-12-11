@@ -4,6 +4,7 @@ mod bridge;
 mod buttons;
 mod commissioning;
 mod config;
+mod controller;
 mod hub;
 mod netif;
 mod registry;

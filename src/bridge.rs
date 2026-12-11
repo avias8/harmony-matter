@@ -335,6 +335,7 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Resul
     );
     let shared = Shared::new(plan.slots, plan.hubs.len(), plan.buttons, plan.rocker);
     let bindings = Bindings::<{ rocker::MAX_BINDINGS }>::new();
+    let controller = crate::controller::Controller::load(state_dir);
 
     let netif = crate::netif::LanNetif::new(crate::netif::wanted_from_env());
     let on_off_handler = OnOffHandler {
@@ -388,7 +389,9 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Resul
             &crypto,
             &bindings,
             queue,
+            &controller,
         )));
+        tasks.push(Box::pin(controller.run(stack.matter(), &crypto)));
     }
     if !shared.buttons.is_empty() {
         // hub_daemon gives a plugin its socket's path (docs/PLUGINS.md).
@@ -397,6 +400,7 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Resul
                 socket.into(),
                 shared.buttons.len(),
                 &shared.button_events,
+                shared.rocker.then_some(&controller),
             ))),
             None => log::warn!(
                 "buttons: HARMONY_SOCKET is not set (not run as a hub plugin): no key will press them"

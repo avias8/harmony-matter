@@ -141,6 +141,7 @@ pub async fn run<C: Crypto>(
     crypto: &C,
     bindings: &Bindings<MAX_BINDINGS>,
     queue: &RockerQueue,
+    controller: &crate::controller::Controller,
 ) {
     loop {
         queue.wake.wait().await;
@@ -149,13 +150,12 @@ pub async fn run<C: Crypto>(
                 continue;
             };
             let mut sent = 0;
-            for i in 0..bindings.len() {
-                let Some(binding) = bindings.get(i) else {
-                    break;
-                };
-                if binding.local_endpoint != ROCKER_ENDPOINT {
-                    continue;
-                }
+            // Bindings a controller wrote, then the devices the bridge paired itself.
+            let all = (0..bindings.len())
+                .filter_map(|i| bindings.get(i))
+                .filter(|b| b.local_endpoint == ROCKER_ENDPOINT)
+                .chain(controller.bindings());
+            for binding in all {
                 match send_with_timeout(matter, crypto, &binding, act).await {
                     Ok(true) => sent += 1,
                     Ok(false) => {}
@@ -212,7 +212,7 @@ pub(crate) async fn send<C: Crypto>(
     let fab = binding.fab_idx;
     // Each command opens an exchange on the CASE session to the device, which
     // `Exchange::initiate` sets up first (over mDNS) when there is none.
-    let exchange = || Exchange::initiate(matter, crypto, fab, node);
+    let exchange = || Exchange::initiate(matter, &crypto, fab, node);
     let none = OptionsBitmap::empty;
     match (target, act) {
         (Target::Level, Act::Step(dir)) => {
