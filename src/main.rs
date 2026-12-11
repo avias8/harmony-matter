@@ -176,9 +176,9 @@ fn net_check() -> Result<(), String> {
     match chosen {
         None => Err("no connected Ethernet or Wi-Fi adapter found for Matter".to_string()),
         Some(a) if !a.has_ipv6() => Err(format!(
-            "\"{}\" has no IPv6 address. Matter needs IPv6: enable \"Internet Protocol Version 6 \
-             (TCP/IPv6)\" on this adapter.",
-            a.name
+            "\"{}\" has no IPv6 address. Matter needs IPv6. {}.",
+            a.name,
+            netif::IPV6_HINT
         )),
         Some(a) => {
             println!("\"{}\" is ready for Matter.", a.name);
@@ -209,8 +209,16 @@ fn hub_check(args: &[String]) -> Result<(), String> {
     }
     let mut failed = false;
     for host in hosts {
-        let token = secrets::load(&secrets::default_source(host))?;
-        let client = HubClient::new(host, DEFAULT_PORT, Some(token));
+        // On the hub itself no token is needed: the hub treats requests from 127.0.0.1 as
+        // admin (API.md section 11).
+        let host: &str = host;
+        let local = matches!(host, "127.0.0.1" | "localhost");
+        let token = if local && std::env::var_os("HARMONY_TOKEN").is_none() {
+            None
+        } else {
+            Some(secrets::load(&secrets::default_source(host))?)
+        };
+        let client = HubClient::new(host, DEFAULT_PORT, token);
         if let Err(e) = block_on(check_one(&client, listen)) {
             println!("{host}: FAILED: {e}");
             failed = true;

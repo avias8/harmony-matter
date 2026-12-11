@@ -230,8 +230,12 @@ both hubs; state stays correct when the physical remote is used; restart keeps p
   (1.94 MiB), 907 KB gzipped, statically linked. Debug and trace log text is compiled out of
   optimised builds to get there. Run under QEMU user emulation (`qemu-mips -cpu 24Kf`): the
   commands work, a request reaches a real hub, the bridge finds the network interface and
-  starts Matter and mDNS. Not yet measured: memory and CPU on a real hub. Not yet run on a
-  hub at all.
+  starts Matter and mDNS.
+  **Run on hub 2 on 2026-12-10** from `/tmp` (RAM, removed afterwards; kernel 6.18.65, no
+  IPv6 yet): the binary starts, `net-check` picks `ath0` and reports the missing IPv6,
+  `hub-check 127.0.0.1` reads the hub and follows `/ws` without a token (role admin), using
+  1.8 MB of memory. The hub has about 41 MB of memory available and 7 MB of flash free.
+  Not yet done: the bridge itself on a hub (needs IPv6), its memory and CPU use there.
 - mDNS: `hub_daemon` owns UDP 5353. Find a way to coexist (SO_REUSEPORT/REUSEADDR, or publish
   Matter's `_matter._tcp` / `_matterc._udp` records through the hub's own mDNS). Document the choice.
 - Start at boot via the Harmony-NG mechanism (`init.sh` / `rcS.local`, or the plugin system:

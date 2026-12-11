@@ -13,6 +13,12 @@ use rs_matter::dm::clusters::gen_diag::{InterfaceTypeEnum, NetifDiag, NetifInfo}
 use rs_matter::dm::networks::NetChangeNotif;
 use rs_matter::error::Error;
 
+/// What to do when the adapter has no IPv6 address.
+#[cfg(windows)]
+pub const IPV6_HINT: &str = "Enable \"Internet Protocol Version 6 (TCP/IPv6)\" on this adapter";
+#[cfg(not(windows))]
+pub const IPV6_HINT: &str = "The kernel needs IPv6 (on the hub: the ipv6 module, SPEC.md phase 2)";
+
 /// `IfType` values of the IANA interface type registry.
 const IF_TYPE_ETHERNET: u32 = 6;
 const IF_TYPE_WIFI: u32 = 71;
@@ -121,9 +127,9 @@ impl NetifDiag for LanNetif {
             ));
         } else if !adapter.has_ipv6() {
             self.report(format!(
-                "network adapter \"{}\" has no IPv6 address: Matter needs IPv6. Enable \
-                 \"Internet Protocol Version 6 (TCP/IPv6)\" on it; until then the bridge cannot be found",
-                adapter.name
+                "network adapter \"{}\" has no IPv6 address: Matter needs IPv6. {}; until \
+                 then the bridge cannot be found",
+                adapter.name, IPV6_HINT
             ));
         } else {
             self.report(String::new());
