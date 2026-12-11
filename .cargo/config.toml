@@ -1,0 +1,5 @@
+# The build for the hub (build/mips): no unwind tables. The hub build aborts on a panic
+# and is stripped, so they would only take room: 114 KB of the binary, 57 KB of the plugin
+# archive, which must stay under the hub's 1 MB upload limit (SPEC.md 3.7).
+[target.mips-hub-linux-musl]
+rustflags = ["-Cforce-unwind-tables=no"]

@@ -271,6 +271,16 @@ has one, the Rocker, next to the two buttons, which stay.
   went from 2,101,484 to 2,298,104 bytes and the plugin archive to 996,591 bytes, under the
   hub's 1,048,576-byte upload limit (`PLUGIN_UPLOAD_MAX_BYTES`) with about 50 KB to spare.
   The next large feature may need room made first.
+- **Room made on 2026-12-11** (measured with an unstripped hub build, code summed by crate):
+  the hub build has no unwind tables (`.cargo/config.toml`; it aborts on a panic and is
+  stripped, so they did nothing): 114 KB of binary, 57 KB of archive. And the Rocker passes
+  its crypto to `Exchange::initiate` as rs-matter's commissioner does, so the CASE initiator
+  is compiled once less: 8 KB of archive. Both together, with the pairing of 3.8: archive
+  1,020,130 bytes, 28 KB under the limit. The slimmer binary ran on the Theatre Hub from
+  `/tmp` (help, net-check, read-only hub-check; 1.8 MB RSS) and was removed. Further cuts,
+  measured or estimated, kept for later: warn-level logging (12 KB of archive, loses the info
+  log), the config file in JSON instead of TOML (about 17 KB), no QR in the log (about 5 KB),
+  one sending path in `rocker::send` instead of ten (about 10 KB).
 - **Installed on the Theatre Hub on 2026-12-11** (0.3.0, user's OK): endpoint 9 came up
   next to buttons 2 to 7 and activities 10 to 17, 2.3 MB RSS, no restarts; Apple (fabric 1)
   and Google (fabric 3) subscribed again. The devices and both key maps were unchanged,
