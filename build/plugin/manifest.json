@@ -7,6 +7,7 @@
   "homepage": "https://github.com/avias8/harmony-matter",
   "entrypoint": "bin/run",
   "min_harmony_version": "4.0.0",
+  "needs": ["ipv6"],
   "device_definition": {
     "device_type": "matter-buttons",
     "display_name": "Matter buttons (Apple Home, Google Home)",

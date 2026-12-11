@@ -53,7 +53,17 @@ up such bindings yet; a controller like `chip-tool` can (SPEC.md 3.7). Turn it o
 
 The hub needs a Harmony-NG 6.18 kernel built with `CONFIG_IPV6=m`, because the release kernel
 has no IPv6. The change is proposed upstream as
-[iranl/harmony-ng#438](https://github.com/iranl/harmony-ng/pull/438). Until a Harmony-NG release
+[iranl/harmony-ng#438](https://github.com/iranl/harmony-ng/pull/438). With it, IPv6 stays off on
+a hub until a plugin asks for it: the manifest's `"needs": ["ipv6"]` turns it on when the plugin
+starts (and off from the next boot once the plugin is disabled or removed). The hub's IPv6
+addresses are random and stable, not built from its MAC.
+
+**What this opens.** The hub then has a global IPv6 address, with no NAT in front of it, and its
+kernel has no firewall. The bridge listens on UDP 5540 (Matter) on `[::]`, so wherever the router
+does not filter incoming IPv6, that port can be reached from the internet. Matter protects it:
+nothing is controlled without a commissioned fabric's keys (CASE), and commissioning needs the
+setup code (PASE). Harmony-NG's own web UI, API and SSH stay on IPv4. If your router lets
+incoming IPv6 through, block UDP 5540 from outside your network. Until a Harmony-NG release
 includes it, the [v0.1.0 release](https://github.com/avias8/harmony-matter/releases/tag/v0.1.0)
 has these files for hubs on Harmony-NG v4.0.0:
 - the IPv6 kernel and root image, with install and undo steps;
