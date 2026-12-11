@@ -25,8 +25,8 @@ pub const DEFAULT_PORT: u16 = 8089;
 
 /// Time allowed for connecting and for one REST exchange.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// The hub pings a silent client every 30 s (API.md 10.15), so a longer silence than this
-/// means the connection is dead.
+/// The hub pings a silent client every 30 s (API.md 10.15), so a connection on which no
+/// frame at all (ping or message) arrives for this long is dead.
 const EVENT_SILENCE_TIMEOUT: Duration = Duration::from_secs(75);
 
 #[derive(Debug)]
@@ -429,13 +429,20 @@ impl EventStream {
     /// Waits for the next event. `Ok(None)` means the hub closed the stream (for example
     /// because the token was revoked); any `Err` also ends it. Reconnect in both cases.
     pub async fn next(&mut self) -> Result<Option<HubEvent>, HubError> {
-        match with_timeout(EVENT_SILENCE_TIMEOUT, self.ws.next_text()).await? {
-            Some(text) => {
-                // Hub messages carry state, never credentials.
-                log::trace!("{} ws: {text}", self.host);
-                HubEvent::parse(&text).map(Some)
+        loop {
+            let frames = self.ws.frames_received();
+            match with_timeout(EVENT_SILENCE_TIMEOUT, self.ws.next_text()).await {
+                Ok(Some(text)) => {
+                    // Hub messages carry state, never credentials.
+                    log::trace!("{} ws: {text}", self.host);
+                    return HubEvent::parse(&text).map(Some);
+                }
+                Ok(None) => return Ok(None),
+                // An idle hub sends only pings. They are answered inside `next_text` and
+                // show that the connection is alive, so keep waiting.
+                Err(HubError::Timeout) if self.ws.frames_received() != frames => {}
+                Err(e) => return Err(e),
             }
-            None => Ok(None),
         }
     }
 }

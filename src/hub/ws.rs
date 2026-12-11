@@ -153,6 +153,8 @@ pub struct WebSocket<S> {
     buf: Vec<u8>,
     /// Payload of a fragmented message received so far.
     partial: Option<Vec<u8>>,
+    /// Frames received so far, of any kind (pings included).
+    frames: u64,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
@@ -215,7 +217,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
             stream,
             buf,
             partial: None,
+            frames: 0,
         })
+    }
+
+    /// How many frames have arrived, pings included: proof that the peer is alive even
+    /// when it has nothing to say.
+    pub fn frames_received(&self) -> u64 {
+        self.frames
     }
 
     async fn send(&mut self, opcode: u8, payload: &[u8]) -> Result<(), HubError> {
@@ -241,6 +250,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
                 continue;
             };
             self.buf.drain(..used);
+            self.frames += 1;
             match frame.opcode {
                 OP_PING => self.send(OP_PONG, &frame.payload).await?,
                 OP_PONG => {}
@@ -358,7 +368,9 @@ mod tests {
                 ws.next_text().await.unwrap().as_deref(),
                 Some(r#"{"type":"snapshot"}"#)
             );
+            assert_eq!(ws.frames_received(), 1);
             assert_eq!(ws.next_text().await.unwrap().as_deref(), Some("abcd"));
+            assert_eq!(ws.frames_received(), 4, "the ping counts as a sign of life");
             assert_eq!(ws.next_text().await.unwrap(), None);
         });
         let written = stream.written;
