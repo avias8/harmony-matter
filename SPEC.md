@@ -193,8 +193,11 @@ from `127.0.0.1` are always admin (API.md section 11).
    **Written 2026-12-10.** Checked: unit tests, and read-only against both hubs (endpoints
    planned, event streams followed, state agrees with `current_activity`). Confirmed by the
    user on 2026-12-10: the pairing survived the restart, the ten activities appear in Apple
-   Home, and On from Apple Home started "Watch Apple TV" on the Theatre Hub. Not yet
-   checked: a live power off, changes made with the remote, the Living Room Hub.
+   Home, On from Apple Home started "Watch Apple TV" on the Theatre Hub, and Off made the
+   hub run its power off (the hub answered `stopping`). The projector stayed on: its power-off
+   sequence on the hub needs a pause between its two Off presses, a hub configuration matter
+   handled outside this project. Not yet checked: switching between activities, changes made
+   with the remote, the Living Room Hub.
 4. Multi-admin: add the same bridge to **Google Home** (needs a Google Home Developer Console
    project with a Matter integration for VID 0xFFF1 / the chosen PID, and a Google Matter hub).
 5. Run as a Windows service or scheduled task at boot; Windows Firewall rules for the Matter
