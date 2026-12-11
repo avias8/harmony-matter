@@ -219,6 +219,14 @@ buttons in the Home apps.
   Held 0.7 s: LongPress, then LongRelease. A held key with no repeat or release for 2 s is
   released (the hub's own rule for lost releases).
 - Off the hub (no `HARMONY_SOCKET`) configured buttons exist but nothing presses them.
+- **Installed on the Theatre Hub on 2026-12-11** (0.2.0, user's OK): at its first start the
+  bridge created device 7 "Matter buttons" and bound the six keys in slot 1 (the Companion);
+  slot 2 (an Ultimate One, no such keys) was left alone. Compared with copies taken before:
+  only `activities/-1` was added to the slot 1 map and one device to `devices.json`. Apple
+  Home shows the six buttons and offers Single, Double and Long Press for each (it shows
+  "Dimmer +" as "Dimmer"). **Not yet checked:** a real key press. The hub had not heard from
+  the Companion since `hub_rf` started (0 key events). Side note: the Companion's own activity
+  keys are bound in the slot 2 map, not its own, so they may do nothing until that is sorted.
 
 ## 4. Phases and acceptance
 
