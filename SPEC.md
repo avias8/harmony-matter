@@ -170,7 +170,9 @@ from `127.0.0.1` are always admin (API.md section 11).
 ### Phase 1: bridge on the PC (Windows)
 1. Hub client: list activities, read current activity, follow `/ws`, start activity, power off.
    Unit tests against recorded responses; an integration test behind a flag against the real hubs.
+   **Done 2026-12-10.** Start and power off are not yet tried on a real hub.
 2. Matter bridge with fake activities: commission into **Apple Home** from an iPhone; toggles work.
+   **Done 2026-12-10** (confirmed by the user). Still to check: the pairing survives a restart.
 3. Wire to real hubs: Siri on/off starts/stops real activities; remote-initiated changes show up.
 4. Multi-admin: add the same bridge to **Google Home** (needs a Google Home Developer Console
    project with a Matter integration for VID 0xFFF1 / the chosen PID, and a Google Matter hub).

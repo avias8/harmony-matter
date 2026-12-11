@@ -12,7 +12,8 @@ Phase 1 in progress.
 
 - Done: hub client (list activities, current activity, `/ws` events, start activity, power off).
 - Done: Matter bridge with three fake activities (`harmony-matter bridge`). It talks to no hub.
-- Next: add the fake bridge to Apple Home, then wire it to the hubs.
+  Added to Apple Home from an iPhone on 2026-12-10; toggles work.
+- Next: wire the bridge to the hubs (SPEC.md phase 1 step 3).
 
 ## Running the fake bridge on Windows
 
