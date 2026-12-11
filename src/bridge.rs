@@ -1,36 +1,39 @@
-//! The Matter bridge: root endpoint, an Aggregator, and one bridged On/Off Plug-in Unit per
-//! activity. Adapted from rs-matter 0.5.1 `examples/src/bin/bridge.rs`.
+//! The Matter bridge: root endpoint, an Aggregator, and one bridged endpoint per hub
+//! activity. The Matter side is adapted from rs-matter 0.5.1 `examples/src/bin/bridge.rs`.
 //!
-//! For now the activities are fake (SPEC.md phase 1 step 2): three plugs that behave like the
-//! activities of one hub, so switching one on switches the others off. No hub is contacted.
+//! One handler serves the OnOff cluster of every bridged endpoint and one the Bridged Device
+//! Basic Information cluster; both look the endpoint up in the shared [`BridgeState`]. Beside
+//! the Matter stack run two small tasks per hub: one follows the hub's event stream, one
+//! sends the hub the commands that Matter controllers ask for.
 
-use core::pin::pin;
+use core::future::Future;
+use core::pin::{Pin, pin};
+use core::task::{Context, Poll};
 use std::path::Path;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use rand::Rng;
 
 use rs_matter::basic_info::BasicInfoConfig;
 use rs_matter::crypto::{Crypto, default_crypto};
-use rs_matter::dm::clusters::app::on_off::{
-    self, EffectVariantEnum, NoLevelControl, OnOffHooks, OutOfBandMessage,
-};
 use rs_matter::dm::clusters::decl::bridged_device_basic_information::{
-    self, ClusterHandler as _, KeepActiveRequest,
+    self as bridged, ClusterHandler as _, KeepActiveRequest,
 };
-use rs_matter::dm::clusters::decl::on_off as on_off_cluster;
+use rs_matter::dm::clusters::decl::on_off::{self as on_off, ClusterHandler as _};
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::groups::{self, ClusterHandler as _};
 use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT};
 use rs_matter::dm::devices::{
-    DEV_TYPE_AGGREGATOR, DEV_TYPE_BRIDGED_NODE, DEV_TYPE_ON_OFF_PLUG_IN_UNIT,
+    DEV_TYPE_AGGREGATOR, DEV_TYPE_BRIDGED_NODE, DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ON_OFF_PLUG_IN_UNIT,
 };
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::eth::EthNetwork;
 use rs_matter::dm::{
-    Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, InvokeContext, Node, ReadContext,
+    Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, HandlerContext, InvokeContext,
+    Node, ReadContext,
 };
-use rs_matter::error::Error;
+use rs_matter::error::{Error, ErrorCode};
 use rs_matter::persist::DirKvBlobStore;
 use rs_matter::stack::MatterStack;
 use rs_matter::stack::eth::PreexistingEthernet;
@@ -44,6 +47,11 @@ use rs_matter::{DevCommData, Matter, clusters, devices, root_endpoint, with};
 use static_cell::StaticCell;
 
 use crate::commissioning::Commissioning;
+use crate::config::{Config, DeviceKind};
+use crate::hub::{Activity, HubClient, HubError, HubEvent};
+use crate::registry::{FIRST_ENDPOINT, Registry};
+use crate::secrets;
+use crate::state::{BridgeState, HubCommand, Slot};
 
 /// CSA test vendor id. Home apps show the bridge as an uncertified accessory.
 pub const VENDOR_ID: u16 = 0xFFF1;
@@ -73,103 +81,167 @@ const BUMP_SIZE: usize = 32 * 1024;
 /// The stack is allocated statically to avoid program stack blowups.
 static MATTER_STACK: StaticCell<MatterStack<BUMP_SIZE, EthNetwork>> = StaticCell::new();
 
-/// Names of the fake activities, on endpoints 2, 3 and 4.
-const FAKE_ACTIVITIES: [&str; 3] = ["Fake Movie", "Fake Music", "Fake Game"];
-const FIRST_BRIDGED_ENDPOINT: u16 = 2;
+/// Longest wait between two attempts to reach a hub.
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
-/// A pretend hub: at most one activity runs at a time.
-struct FakeHub {
-    /// Endpoint of the running activity, 0 when none.
-    current: AtomicU16,
-    /// One wake-up per activity, raised when `current` changes.
-    changed: [Notification; FAKE_ACTIVITIES.len()],
+/// NodeLabel holds at most 32 characters.
+const MAX_LABEL: usize = 32;
+
+/// One configured hub, ready to run.
+pub struct Hub {
+    pub label: String,
+    pub client: HubClient,
+    /// The activities the bridge serves for this hub: what its endpoints were built from.
+    pub served: Vec<Activity>,
 }
 
-impl FakeHub {
-    const fn new() -> Self {
-        Self {
-            current: AtomicU16::new(0),
-            changed: [
-                Notification::new(),
-                Notification::new(),
-                Notification::new(),
-            ],
-        }
-    }
+/// Everything `run` needs, gathered before Matter starts.
+pub struct Plan {
+    pub hubs: Vec<Hub>,
+    pub slots: Vec<Slot>,
+    pub device_kind: DeviceKind,
+}
 
-    fn set_current(&self, endpoint: u16) {
-        if self.current.swap(endpoint, Ordering::SeqCst) != endpoint {
-            for n in &self.changed {
-                n.notify();
+/// Why `run` returned without an error.
+pub enum Outcome {
+    /// A hub's activity list changed. The endpoints are fixed while the bridge runs, so the
+    /// caller starts the bridge again.
+    Restart,
+}
+
+/// Reads each hub's activity list (or, for a hub that cannot be reached, the list remembered
+/// from last time) and gives every activity its endpoint.
+pub fn plan(config: &Config, state_dir: &Path) -> Result<Plan, String> {
+    let mut registry = Registry::load(state_dir).map_err(|e| format!("endpoint registry: {e}"))?;
+    let mut hubs = Vec::new();
+    let mut hub_ids = Vec::new();
+    for hub in &config.hubs {
+        let token = match hub.token_source() {
+            Some(source) => {
+                Some(secrets::load(&source).map_err(|e| format!("hub \"{}\": {e}", hub.label))?)
             }
+            None => None,
+        };
+        let client = HubClient::new(hub.host.clone(), hub.port(), token);
+        let read = futures_lite::future::block_on(async {
+            let status = client.status().await?;
+            Ok::<_, HubError>((status, client.activities().await?))
+        });
+        match read {
+            Ok((status, activities)) => {
+                log::info!(
+                    "{}: \"{}\" at {} has {} activities",
+                    hub.label,
+                    status.hub_name,
+                    hub.host,
+                    activities.len()
+                );
+                registry.update(&hub.host, &status.hub_id, &activities);
+            }
+            Err(e) => log::warn!(
+                "{}: cannot read {} ({e}); using the activities remembered from last time",
+                hub.label,
+                hub.host
+            ),
+        }
+        hub_ids.push(registry.hub_id_at(&hub.host).map(str::to_string));
+        hubs.push(Hub {
+            label: hub.label.clone(),
+            client,
+            served: Vec::new(),
+        });
+    }
+    registry
+        .save(state_dir)
+        .map_err(|e| format!("endpoint registry: {e}"))?;
+
+    let mut slots = Vec::new();
+    for (index, hub_id) in hub_ids.iter().enumerate() {
+        let Some(hub_id) = hub_id else { continue };
+        for entry in registry.present(hub_id) {
+            hubs[index].served.push(Activity {
+                id: entry.activity_id.clone(),
+                name: entry.name.clone(),
+            });
+            slots.push(Slot {
+                endpoint: entry.endpoint,
+                hub: index,
+                activity_id: entry.activity_id.clone(),
+                label: entry.name.clone(),
+            });
         }
     }
+    let labels: Vec<&str> = hubs.iter().map(|h| h.label.as_str()).collect();
+    apply_labels(&mut slots, &labels);
+    slots.sort_by_key(|s| s.endpoint);
+    Ok(Plan {
+        hubs,
+        slots,
+        device_kind: config.device_type,
+    })
 }
 
-/// The device logic behind one bridged plug.
-struct FakeActivity<'a> {
-    hub: &'a FakeHub,
-    endpoint: u16,
-    name: &'static str,
-}
-
-impl FakeActivity<'_> {
-    fn index(&self) -> usize {
-        usize::from(self.endpoint - FIRST_BRIDGED_ENDPOINT)
+/// An activity name that exists on more than one hub gets its hub's label in front
+/// (SPEC.md 3.3). Labels are cut to what NodeLabel can hold.
+fn apply_labels(slots: &mut [Slot], hub_labels: &[&str]) {
+    let names: Vec<(usize, String)> = slots
+        .iter()
+        .map(|s| (s.hub, s.label.to_lowercase()))
+        .collect();
+    for slot in slots.iter_mut() {
+        let name = slot.label.to_lowercase();
+        if names
+            .iter()
+            .any(|(hub, other)| *hub != slot.hub && *other == name)
+        {
+            slot.label = format!("{} {}", hub_labels[slot.hub], slot.label);
+        }
+        slot.label = slot.label.chars().take(MAX_LABEL).collect();
     }
 }
 
-impl OnOffHooks for FakeActivity<'_> {
-    // A plug has no Lighting feature: only OnOff with On, Off and Toggle.
-    const CLUSTER: Cluster<'static> = on_off_cluster::FULL_CLUSTER
-        .with_revision(6)
-        .with_features(0)
-        .with_attrs(with!(required))
-        .with_cmds(with!(
-            on_off_cluster::CommandId::Off
-                | on_off_cluster::CommandId::On
-                | on_off_cluster::CommandId::Toggle
-        ));
+/// A command waiting to be sent to a hub. A newer command replaces an older one that has
+/// not been sent yet, as on the hub itself (API.md 4.3).
+struct CommandSlot {
+    pending: Mutex<Option<HubCommand>>,
+    wake: Notification,
+}
 
-    // The state belongs to the hub, not to this program: write it out at once and never
-    // rely on it. (With real hubs the restored value is replaced by the hub's answer.)
-    const PERSIST_DELAY_MS: u32 = 0;
+/// What the Matter handlers and the hub tasks share.
+struct Shared {
+    state: Mutex<BridgeState>,
+    /// Raised when `state` may have changes that Matter subscribers have not been told.
+    dirty: Notification,
+    commands: Vec<CommandSlot>,
+    /// Raised when a hub's activity list no longer matches the endpoints.
+    restart: Notification,
+}
 
-    /// Called for a command from a Matter controller, and once at startup with the stored state.
-    fn set_on_off(&self, on: bool) {
-        if on {
-            log::info!(
-                "fake activity \"{}\": ON (a real hub would start it)",
-                self.name
-            );
-            self.hub.set_current(self.endpoint);
-        } else if self.hub.current.load(Ordering::SeqCst) == self.endpoint {
-            log::info!(
-                "fake activity \"{}\": OFF (a real hub would power off)",
-                self.name
-            );
-            self.hub.set_current(0);
+impl Shared {
+    fn new(slots: Vec<Slot>, hub_count: usize) -> Self {
+        Self {
+            state: Mutex::new(BridgeState::new(slots, hub_count)),
+            dirty: Notification::new(),
+            commands: (0..hub_count)
+                .map(|_| CommandSlot {
+                    pending: Mutex::new(None),
+                    wake: Notification::new(),
+                })
+                .collect(),
+            restart: Notification::new(),
         }
     }
 
-    async fn handle_off_with_effect(&self, _effect: EffectVariantEnum) {}
-
-    /// Follows the hub: when another activity takes over, this plug reports Off without
-    /// being driven. This is the path real hub events will take.
-    async fn run<F: Fn(OutOfBandMessage)>(&self, notify: F) {
-        loop {
-            self.hub.changed[self.index()].wait().await;
-            let on = self.hub.current.load(Ordering::SeqCst) == self.endpoint;
-            notify(OutOfBandMessage::Update(on));
-        }
+    fn with_state<R>(&self, f: impl FnOnce(&mut BridgeState) -> R) -> R {
+        let result = f(&mut self.state.lock().unwrap());
+        self.dirty.notify();
+        result
     }
 }
 
-type FakeOnOff<'a> = on_off::OnOffHandler<'a, FakeActivity<'a>, NoLevelControl>;
-
-/// Runs the bridge until the process is stopped. Fabrics, ACLs and counters persist in
-/// `<state_dir>/kv`.
-pub fn run(state_dir: &Path, commissioning: &Commissioning) -> Result<(), Error> {
+/// Runs the bridge until the process is stopped or a hub's activity list changes. Fabrics,
+/// ACLs and counters persist in `<state_dir>/kv`.
+pub fn run(state_dir: &Path, commissioning: &Commissioning, plan: Plan) -> Result<Outcome, Error> {
     let stack = MATTER_STACK.uninit().init_with(MatterStack::init(
         &DEVICE,
         DevCommData::Passcode(commissioning.comm_data()),
@@ -181,31 +253,30 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning) -> Result<(), Error>
     let mut rand = crypto.rand()?;
 
     // Loads the stored state. A bridge that is in no home yet opens its commissioning
-    // window here, and rs-matter logs the QR code and the pairing code.
+    // window here.
     futures_lite::future::block_on(stack.startup(&crypto, &mut store))?;
     let kv = stack.kv(store);
 
-    let hub = FakeHub::new();
-    let handler = |index: usize, rand: &mut _| -> FakeOnOff<'_> {
-        let endpoint = FIRST_BRIDGED_ENDPOINT + index as u16;
-        on_off::OnOffHandler::new_standalone(
-            Dataver::new_rand(rand),
-            endpoint,
-            rs_matter::persist::VENDOR_KEYS_START + 0x10 + index as u16,
-            FakeActivity {
-                hub: &hub,
-                endpoint,
-                name: FAKE_ACTIVITIES[index],
-            },
-        )
-    };
-    let on_off = [
-        handler(0, &mut rand),
-        handler(1, &mut rand),
-        handler(2, &mut rand),
-    ];
+    for slot in &plan.slots {
+        log::info!(
+            "endpoint {}: {} \"{}\"",
+            slot.endpoint,
+            plan.hubs[slot.hub].label,
+            slot.label
+        );
+    }
+    let node = node(&plan.slots, plan.device_kind);
+    let shared = Shared::new(plan.slots, plan.hubs.len());
 
     let netif = crate::netif::LanNetif::new(crate::netif::wanted_from_env());
+    let on_off_handler = OnOffHandler {
+        dataver: Dataver::new_rand(&mut rand),
+        shared: &shared,
+    };
+    let bridged_handler = BridgedHandler {
+        dataver: Dataver::new_rand(&mut rand),
+        shared: &shared,
+    };
 
     let matter = pin!(stack.run_eth(
         PreexistingEthernet::new(
@@ -219,47 +290,190 @@ pub fn run(state_dir: &Path, commissioning: &Commissioning) -> Result<(), Error>
             BuiltinMdns::new(),
         ),
         &crypto,
-        data_model(stack.matter(), rand, &on_off),
+        data_model(
+            stack.matter(),
+            rand,
+            node,
+            &on_off_handler,
+            &bridged_handler
+        ),
         kv,
         // No user task to run
         (),
     ));
 
-    futures_lite::future::block_on(matter)
+    let mut tasks: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = Vec::new();
+    for (index, hub) in plan.hubs.iter().enumerate() {
+        tasks.push(Box::pin(follow_hub(index, hub, &shared)));
+        tasks.push(Box::pin(send_commands(index, hub, &shared)));
+    }
+
+    futures_lite::future::block_on(futures_lite::future::or(
+        async {
+            matter.await?;
+            Err(ErrorCode::Invalid.into()) // the stack never returns without an error
+        },
+        futures_lite::future::or(
+            async {
+                shared.restart.wait().await;
+                Ok(Outcome::Restart)
+            },
+            async {
+                AllOf(tasks).await;
+                unreachable!("hub tasks never finish")
+            },
+        ),
+    ))
 }
 
-const fn bridged_endpoint(id: u16) -> Endpoint<'static> {
+/// Polls every task; never finishes, because the hub tasks never do.
+struct AllOf<'a>(Vec<Pin<Box<dyn Future<Output = ()> + 'a>>>);
+
+impl Future for AllOf<'_> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        for task in self.0.iter_mut() {
+            let _ = task.as_mut().poll(cx);
+        }
+        Poll::Pending
+    }
+}
+
+/// Keeps the hub's event stream open and feeds its events into the shared state.
+async fn follow_hub(index: usize, hub: &Hub, shared: &Shared) {
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        match follow_hub_once(index, hub, shared, &mut backoff).await {
+            Ok(()) => log::warn!("{}: the hub closed the event stream", hub.label),
+            Err(e) => log::warn!("{}: {e}; next try in {} s", hub.label, backoff.as_secs()),
+        }
+        shared.with_state(|s| s.set_reachable(index, false));
+        async_io::Timer::after(backoff).await;
+        backoff = (backoff * 2).min(MAX_BACKOFF);
+    }
+}
+
+async fn follow_hub_once(
+    index: usize,
+    hub: &Hub,
+    shared: &Shared,
+    backoff: &mut Duration,
+) -> Result<(), HubError> {
+    let mut events = hub.client.events().await?;
+    *backoff = Duration::from_secs(1);
+    log::info!("{}: connected", hub.label);
+    check_activities(hub, shared).await?;
+    while let Some(event) = events.next().await? {
+        if let HubEvent::ConfigChanged { files } = &event
+            && files.iter().any(|f| f == "activities")
+        {
+            check_activities(hub, shared).await?;
+        }
+        shared.with_state(|s| s.hub_event(index, &event));
+    }
+    Ok(())
+}
+
+/// Asks for a restart when the hub's activities are no longer the ones the endpoints were
+/// built from (added, removed or renamed).
+async fn check_activities(hub: &Hub, shared: &Shared) -> Result<(), HubError> {
+    let mut now = hub.client.activities().await?;
+    let mut served = hub.served.clone();
+    now.sort_by(|a, b| a.id.cmp(&b.id));
+    served.sort_by(|a, b| a.id.cmp(&b.id));
+    if now != served {
+        log::info!(
+            "{}: the activity list changed; restarting the bridge",
+            hub.label
+        );
+        shared.restart.notify();
+    }
+    Ok(())
+}
+
+/// Sends the hub what Matter controllers asked for, one request at a time.
+async fn send_commands(index: usize, hub: &Hub, shared: &Shared) {
+    let slot = &shared.commands[index];
+    loop {
+        slot.wake.wait().await;
+        loop {
+            let Some(command) = slot.pending.lock().unwrap().take() else {
+                break;
+            };
+            let result = match &command {
+                HubCommand::Start(id) => hub.client.start_activity(id).await,
+                HubCommand::PowerOff => hub.client.power_off().await,
+            };
+            let what = match &command {
+                HubCommand::Start(id) => {
+                    let name = hub
+                        .served
+                        .iter()
+                        .find(|a| &a.id == id)
+                        .map_or("?", |a| a.name.as_str());
+                    format!("start \"{name}\"")
+                }
+                HubCommand::PowerOff => "power off".to_string(),
+            };
+            match result {
+                Ok(accepted) => log::info!("{}: {what}: {accepted:?}", hub.label),
+                Err(e) => {
+                    log::warn!("{}: {what} failed: {e}", hub.label);
+                    // The command changed what is shown before it was sent. Put back what
+                    // the hub really does; if it cannot be asked, its events will.
+                    if let Ok(state) = hub.client.current_activity().await {
+                        shared.with_state(|s| s.hub_state(index, &state));
+                    }
+                }
+            }
+        }
+    }
+}
+
+const ROOT: Endpoint<'static> = root_endpoint!(eth);
+const AGGREGATOR: Endpoint<'static> = Endpoint::new(
+    1,
+    devices!(DEV_TYPE_AGGREGATOR),
+    clusters!(desc::DescHandler::CLUSTER),
+);
+
+const fn bridged_endpoint(id: u16, kind: DeviceKind) -> Endpoint<'static> {
     Endpoint::new(
         id,
-        devices!(DEV_TYPE_ON_OFF_PLUG_IN_UNIT, DEV_TYPE_BRIDGED_NODE),
+        match kind {
+            DeviceKind::Plug => devices!(DEV_TYPE_ON_OFF_PLUG_IN_UNIT, DEV_TYPE_BRIDGED_NODE),
+            DeviceKind::Light => devices!(DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_BRIDGED_NODE),
+        },
         clusters!(
             desc::DescHandler::CLUSTER,
             groups::GroupsHandler::CLUSTER,
             BridgedHandler::CLUSTER,
-            FakeActivity::CLUSTER
+            OnOffHandler::CLUSTER
         ),
     )
 }
 
-/// The node: root (0), Aggregator (1), then the bridged plugs.
-const NODE: Node<'static> = Node {
-    endpoints: &[
-        root_endpoint!(eth),
-        Endpoint::new(
-            1,
-            devices!(DEV_TYPE_AGGREGATOR),
-            clusters!(desc::DescHandler::CLUSTER),
-        ),
-        bridged_endpoint(2),
-        bridged_endpoint(3),
-        bridged_endpoint(4),
-    ],
-};
+/// The node: root (0), Aggregator (1), then one endpoint per activity.
+fn node(slots: &[Slot], kind: DeviceKind) -> Node<'static> {
+    let mut endpoints = vec![ROOT, AGGREGATOR];
+    endpoints.extend(
+        slots
+            .iter()
+            .map(|slot| bridged_endpoint(slot.endpoint, kind)),
+    );
+    // The node lives as long as the process: the stack it is handed to is static.
+    Node {
+        endpoints: Box::leak(endpoints.into_boxed_slice()),
+    }
+}
 
 fn data_model<'a>(
     matter: &'a Matter<'a>,
     mut rand: impl Rng + Copy,
-    on_off: &'a [FakeOnOff<'a>; 3],
+    node: Node<'static>,
+    on_off_handler: &'a OnOffHandler<'a>,
+    bridged_handler: &'a BridgedHandler<'a>,
 ) -> impl DataModel + 'a {
     let handler = EmptyHandler
         .chain(
@@ -275,66 +489,148 @@ fn data_model<'a>(
             |e, c| e == 1 && c == desc::DescHandler::CLUSTER.id,
             Async(desc::DescHandler::new_aggregator(Dataver::new_rand(&mut rand)).adapt()),
         )
-        // Descriptor and Groups are the same for every bridged endpoint.
+        // One handler per cluster serves all bridged endpoints.
         .chain(
-            |e, c| e >= FIRST_BRIDGED_ENDPOINT && c == desc::DescHandler::CLUSTER.id,
+            |e, c| e >= FIRST_ENDPOINT && c == desc::DescHandler::CLUSTER.id,
             Async(desc::DescHandler::new(Dataver::new_rand(&mut rand)).adapt()),
         )
         .chain(
-            |e, c| e >= FIRST_BRIDGED_ENDPOINT && c == groups::GroupsHandler::CLUSTER.id,
+            |e, c| e >= FIRST_ENDPOINT && c == groups::GroupsHandler::CLUSTER.id,
             Async(groups::GroupsHandler::new(Dataver::new_rand(&mut rand), matter).adapt()),
+        )
+        .chain(
+            |e, c| e >= FIRST_ENDPOINT && c == OnOffHandler::CLUSTER.id,
+            Async(on_off::HandlerAdaptor(on_off_handler)),
+        )
+        .chain(
+            |e, c| e >= FIRST_ENDPOINT && c == BridgedHandler::CLUSTER.id,
+            Async(bridged::HandlerAdaptor(bridged_handler)),
         );
-    // OnOff and Bridged Device Basic Information differ per endpoint.
-    let handler = handler
-        .chain(
-            |e, c| e == 2 && c == FakeActivity::CLUSTER.id,
-            Async(on_off::HandlerAdaptor(&on_off[0])),
-        )
-        .chain(
-            |e, c| e == 2 && c == BridgedHandler::CLUSTER.id,
-            Async(BridgedHandler::new(Dataver::new_rand(&mut rand), FAKE_ACTIVITIES[0]).adapt()),
-        )
-        .chain(
-            |e, c| e == 3 && c == FakeActivity::CLUSTER.id,
-            Async(on_off::HandlerAdaptor(&on_off[1])),
-        )
-        .chain(
-            |e, c| e == 3 && c == BridgedHandler::CLUSTER.id,
-            Async(BridgedHandler::new(Dataver::new_rand(&mut rand), FAKE_ACTIVITIES[1]).adapt()),
-        )
-        .chain(
-            |e, c| e == 4 && c == FakeActivity::CLUSTER.id,
-            Async(on_off::HandlerAdaptor(&on_off[2])),
-        )
-        .chain(
-            |e, c| e == 4 && c == BridgedHandler::CLUSTER.id,
-            Async(BridgedHandler::new(Dataver::new_rand(&mut rand), FAKE_ACTIVITIES[2]).adapt()),
-        );
-    (NODE, handler)
+    (node, handler)
 }
 
-/// Bridged Device Basic Information: what a bridged endpoint is called and whether the
-/// device behind it can be reached.
-#[derive(Clone, Debug)]
-pub struct BridgedHandler {
+/// OnOff for every bridged endpoint: On starts the activity, Off powers its hub off.
+struct OnOffHandler<'a> {
     dataver: Dataver,
-    label: &'static str,
+    shared: &'a Shared,
 }
 
-impl BridgedHandler {
-    pub const fn new(dataver: Dataver, label: &'static str) -> Self {
-        Self { dataver, label }
-    }
-
-    pub const fn adapt(self) -> bridged_device_basic_information::HandlerAdaptor<Self> {
-        bridged_device_basic_information::HandlerAdaptor(self)
+impl OnOffHandler<'_> {
+    fn command(&self, endpoint: u16, on: Option<bool>) -> Result<(), Error> {
+        let mut state = self.shared.state.lock().unwrap();
+        let is_on = state.is_on(endpoint).ok_or(ErrorCode::EndpointNotFound)?;
+        if state.reachable(endpoint) != Some(true) {
+            // The hub cannot be told: let the controller show that the command failed.
+            return Err(ErrorCode::Busy.into());
+        }
+        let on = on.unwrap_or(!is_on);
+        if let Some((hub, command)) = state.command(endpoint, on) {
+            let slot = &self.shared.commands[hub];
+            *slot.pending.lock().unwrap() = Some(command);
+            slot.wake.notify();
+        }
+        drop(state);
+        self.shared.dirty.notify();
+        Ok(())
     }
 }
 
-impl bridged_device_basic_information::ClusterHandler for BridgedHandler {
-    const CLUSTER: Cluster<'static> = bridged_device_basic_information::FULL_CLUSTER
+impl on_off::ClusterHandler for OnOffHandler<'_> {
+    // No Lighting feature: only the OnOff attribute with On, Off and Toggle.
+    const CLUSTER: Cluster<'static> = on_off::FULL_CLUSTER
+        .with_revision(6)
         .with_features(0)
-        .with_attrs(with!(required; bridged_device_basic_information::AttributeId::NodeLabel))
+        .with_attrs(with!(required))
+        .with_cmds(with!(
+            on_off::CommandId::Off | on_off::CommandId::On | on_off::CommandId::Toggle
+        ));
+
+    fn dataver(&self) -> u32 {
+        self.dataver.get()
+    }
+
+    fn dataver_changed(&self) {
+        self.dataver.changed();
+    }
+
+    /// Tells Matter subscribers what changed, whoever changed it: a controller's command,
+    /// the remote, the hub's web UI or another app.
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+        loop {
+            self.shared.dirty.wait().await;
+            let changes = self.shared.state.lock().unwrap().take_changes();
+            for change in changes {
+                if change.on_off {
+                    ctx.notify_attr_changed(
+                        change.endpoint,
+                        Self::CLUSTER.id,
+                        on_off::AttributeId::OnOff as _,
+                    );
+                }
+                if change.reachable {
+                    ctx.notify_attr_changed(
+                        change.endpoint,
+                        BridgedHandler::CLUSTER.id,
+                        bridged::AttributeId::Reachable as _,
+                    );
+                }
+            }
+        }
+    }
+
+    fn on_off(&self, ctx: impl ReadContext) -> Result<bool, Error> {
+        let state = self.shared.state.lock().unwrap();
+        Ok(state
+            .is_on(ctx.attr().endpoint_id)
+            .ok_or(ErrorCode::EndpointNotFound)?)
+    }
+
+    fn handle_off(&self, ctx: impl InvokeContext) -> Result<(), Error> {
+        self.command(ctx.cmd().endpoint_id, Some(false))
+    }
+
+    fn handle_on(&self, ctx: impl InvokeContext) -> Result<(), Error> {
+        self.command(ctx.cmd().endpoint_id, Some(true))
+    }
+
+    fn handle_toggle(&self, ctx: impl InvokeContext) -> Result<(), Error> {
+        self.command(ctx.cmd().endpoint_id, None)
+    }
+
+    // The three commands below belong to the Lighting feature, which CLUSTER leaves out,
+    // so they are never invoked.
+    fn handle_off_with_effect(
+        &self,
+        _ctx: impl InvokeContext,
+        _request: on_off::OffWithEffectRequest<'_>,
+    ) -> Result<(), Error> {
+        Err(ErrorCode::CommandNotFound.into())
+    }
+
+    fn handle_on_with_recall_global_scene(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
+        Err(ErrorCode::CommandNotFound.into())
+    }
+
+    fn handle_on_with_timed_off(
+        &self,
+        _ctx: impl InvokeContext,
+        _request: on_off::OnWithTimedOffRequest<'_>,
+    ) -> Result<(), Error> {
+        Err(ErrorCode::CommandNotFound.into())
+    }
+}
+
+/// Bridged Device Basic Information for every bridged endpoint: what it is called and
+/// whether its hub can be reached.
+struct BridgedHandler<'a> {
+    dataver: Dataver,
+    shared: &'a Shared,
+}
+
+impl bridged::ClusterHandler for BridgedHandler<'_> {
+    const CLUSTER: Cluster<'static> = bridged::FULL_CLUSTER
+        .with_features(0)
+        .with_attrs(with!(required; bridged::AttributeId::NodeLabel))
         .with_cmds(with!());
 
     fn dataver(&self) -> u32 {
@@ -345,18 +641,25 @@ impl bridged_device_basic_information::ClusterHandler for BridgedHandler {
         self.dataver.changed();
     }
 
-    fn reachable(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
-        // With real hubs: whether the hub's event stream is connected.
-        Ok(true)
+    /// Whether the hub's event stream is connected.
+    fn reachable(&self, ctx: impl ReadContext) -> Result<bool, Error> {
+        let state = self.shared.state.lock().unwrap();
+        Ok(state
+            .reachable(ctx.attr().endpoint_id)
+            .ok_or(ErrorCode::EndpointNotFound)?)
     }
 
     /// The name Home apps offer for the endpoint: the activity name.
     fn node_label<P: TLVBuilderParent>(
         &self,
-        _ctx: impl ReadContext,
+        ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
     ) -> Result<P, Error> {
-        Ok(builder.set(self.label)?)
+        let state = self.shared.state.lock().unwrap();
+        let label = state
+            .label(ctx.attr().endpoint_id)
+            .ok_or(ErrorCode::EndpointNotFound)?;
+        Ok(builder.set(label)?)
     }
 
     fn unique_id<P: TLVBuilderParent>(
@@ -365,7 +668,7 @@ impl bridged_device_basic_information::ClusterHandler for BridgedHandler {
         _builder: Utf8StrBuilder<P>,
     ) -> Result<P, Error> {
         // Not in the attribute list above, so never read.
-        Err(rs_matter::error::ErrorCode::AttributeNotFound.into())
+        Err(ErrorCode::AttributeNotFound.into())
     }
 
     fn handle_keep_active(
@@ -374,6 +677,83 @@ impl bridged_device_basic_information::ClusterHandler for BridgedHandler {
         _request: KeepActiveRequest<'_>,
     ) -> Result<(), Error> {
         // Not in the command list above, so never invoked.
-        Err(rs_matter::error::ErrorCode::CommandNotFound.into())
+        Err(ErrorCode::CommandNotFound.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slot(hub: usize, name: &str) -> Slot {
+        Slot {
+            endpoint: 10,
+            hub,
+            activity_id: "1".into(),
+            label: name.into(),
+        }
+    }
+
+    #[test]
+    fn only_names_shared_between_hubs_get_the_hub_label() {
+        let mut slots = vec![
+            slot(0, "Watch Apple TV"),
+            slot(0, "Play Xbox"),
+            slot(1, "Watch TV"),
+            slot(1, "watch apple tv"),
+        ];
+        apply_labels(&mut slots, &["Theatre Hub", "Living Room Hub"]);
+        let labels: Vec<&str> = slots.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Theatre Hub Watch Apple TV",
+                "Play Xbox",
+                "Watch TV",
+                "Living Room Hub watch apple tv"
+            ]
+        );
+    }
+
+    /// Read-only against the real hubs of `config.toml`; sends no command. Run with
+    /// `cargo test live -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_follow_shows_what_the_hubs_do() {
+        let config = Config::load(Path::new("config.toml")).unwrap();
+        let dir = std::env::temp_dir().join(format!("harmony-matter-live-{}", std::process::id()));
+        let plan = plan(&config, &dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!plan.slots.is_empty());
+        let shared = Shared::new(plan.slots.clone(), plan.hubs.len());
+
+        let mut tasks: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = Vec::new();
+        for (index, hub) in plan.hubs.iter().enumerate() {
+            tasks.push(Box::pin(follow_hub(index, hub, &shared)));
+        }
+        futures_lite::future::block_on(futures_lite::future::or(AllOf(tasks), async {
+            async_io::Timer::after(Duration::from_secs(5)).await;
+        }));
+
+        let state = shared.state.lock().unwrap();
+        for (index, hub) in plan.hubs.iter().enumerate() {
+            let current = futures_lite::future::block_on(hub.client.current_activity()).unwrap();
+            for slot in plan.slots.iter().filter(|s| s.hub == index) {
+                assert_eq!(state.reachable(slot.endpoint), Some(true), "{}", slot.label);
+                assert_eq!(
+                    state.is_on(slot.endpoint),
+                    Some(current.current() == Some(slot.activity_id.as_str())),
+                    "{}",
+                    slot.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn labels_fit_node_label() {
+        let mut slots = vec![slot(0, "An activity with a really long name that goes on")];
+        apply_labels(&mut slots, &["Hub"]);
+        assert_eq!(slots[0].label.chars().count(), 32);
     }
 }

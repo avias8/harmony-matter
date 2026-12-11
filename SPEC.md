@@ -130,17 +130,29 @@ Network, as found 2026-12-10 (`harmony-matter net-check` shows the current state
   - OnOff → Off: power the hub off **only if** that activity is the hub's current activity;
     otherwise just report Off.
   - After any change, all endpoints of that hub reflect the hub's real current activity.
-- **State comes from the hub, not from guesses.** Subscribe to each hub's `/ws` events; on
-  connect and reconnect, read `current_activity`. Activity changes from the physical remote,
-  the web UI or another app must appear in Apple Home and Google Home within ~1 s.
+- **State comes from the hub, not from guesses.** Subscribe to each hub's `/ws` events. The
+  first frame of `/ws` is a snapshot with the current activity, so no extra read of
+  `current_activity` is needed on connect and reconnect. Activity changes from the physical
+  remote, the web UI or another app must appear in Apple Home and Google Home within ~1 s.
+  - A settled `activity_state` (idle or running) is the truth. While a switch runs, its
+    `activity` is still the previous one, so the bridge takes the target from
+    `activity_progress` and shows it as On at once.
+  - A Matter command changes what is shown before the hub answers; if the hub refuses the
+    command, the bridge reads `current_activity` and shows that.
 - Hub unreachable: mark its endpoints Reachable=false; reconnect with backoff (cap ~30 s).
+  "Reachable" means the event stream is connected. Commands for an unreachable hub fail, so
+  the Home app shows the failure.
 - Activity list changes (added/renamed/removed on the hub): re-read on reconnect and on a
-  relevant WS event; add/remove bridged endpoints without a restart if rs-matter allows,
-  else restart cleanly. Endpoint IDs must stay stable per activity ID (persist the mapping)
-  so Home apps keep names, rooms and automations.
+  `config_changed` event that lists `activities`. The bridge then restarts itself (it starts
+  a new copy of the program): rs-matter 0.5.1 takes the endpoint list once per process.
+  Endpoint IDs stay stable per (hub id, activity id): the mapping is kept in the file
+  `endpoints` in the state directory, numbers start at 10 and are never reused, so Home apps
+  keep names, rooms and automations. The file also lets the bridge start while a hub is
+  unreachable.
 - Names: NodeLabel = activity name, prefixed by a per-hub label from config only if two hubs
-  share an activity name.
-- Commands are idempotent and serialised per hub (no overlapping starts).
+  share an activity name. NodeLabel holds 32 characters; longer names are cut.
+- Commands are idempotent and serialised per hub (no overlapping starts). A newer command
+  replaces one that is still waiting.
 
 ### 3.4 Configuration
 TOML file, e.g.:
@@ -157,6 +169,10 @@ room = "Living Room"
 host = "10.0.0.121"
 token = { credman = "harmony-ng/10.0.0.121" }
 ```
+The file is `--config <file>`, else `HARMONY_MATTER_CONFIG`, else `config.toml` in the state
+directory. `port` is optional (default 8089). Unknown keys are errors. This home's file is
+`config.toml` in the repository; it holds no secrets.
+
 On the hub itself (phase 3) the bridge talks to `127.0.0.1:8089` and needs no token: requests
 from `127.0.0.1` are always admin (API.md section 11).
 
@@ -174,6 +190,9 @@ from `127.0.0.1` are always admin (API.md section 11).
 2. Matter bridge with fake activities: commission into **Apple Home** from an iPhone; toggles work.
    **Done 2026-12-10** (confirmed by the user). Still to check: the pairing survives a restart.
 3. Wire to real hubs: Siri on/off starts/stops real activities; remote-initiated changes show up.
+   **Written 2026-12-10.** Checked: unit tests, and read-only against both hubs (endpoints
+   planned, event streams followed, state agrees with `current_activity`). Not yet checked:
+   the real bridge in Apple Home, a live start, a live power off.
 4. Multi-admin: add the same bridge to **Google Home** (needs a Google Home Developer Console
    project with a Matter integration for VID 0xFFF1 / the chosen PID, and a Google Matter hub).
 5. Run as a Windows service or scheduled task at boot; Windows Firewall rules for the Matter

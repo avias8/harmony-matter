@@ -40,6 +40,8 @@ pub enum TokenSource {
     CredMan(String),
     /// Environment variable with this name.
     Env(String),
+    /// A file that holds only the token (for the hub itself, where there is no keyring).
+    File(std::path::PathBuf),
 }
 
 /// The source used when none is configured: `HARMONY_TOKEN` if set, else on Windows the
@@ -59,6 +61,11 @@ pub fn load(source: &TokenSource) -> Result<Token, String> {
             let value = std::env::var(name)
                 .map_err(|_| format!("environment variable {name} is not set"))?;
             Token::new(&value).map_err(|e| format!("environment variable {name}: {e}"))
+        }
+        TokenSource::File(path) => {
+            let value = std::fs::read_to_string(path)
+                .map_err(|e| format!("token file {}: {e}", path.display()))?;
+            Token::new(&value).map_err(|e| format!("token file {}: {e}", path.display()))
         }
         TokenSource::CredMan(target) => {
             let blob = credman::read(target)?;

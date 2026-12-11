@@ -1,0 +1,18 @@
+# harmony-matter configuration for this home. No secrets belong in this file.
+#
+# Run with:  harmony-matter bridge --config config.toml
+
+# How Home apps present an activity: "plug" (an outlet) or "light".
+device_type = "plug"
+
+[[hub]]
+label = "Theatre Hub"        # prefix for activity names that exist on more than one hub
+room = "Theatre"             # a note for the reader; rooms are assigned in each Home app
+host = "10.0.0.245"
+token = { credman = "harmony-ng/10.0.0.245" }   # or { env = "HUB1_TOKEN" } or { file = "..." }
+
+[[hub]]
+label = "Living Room Hub"
+room = "Living Room"
+host = "10.0.0.121"
+token = { credman = "harmony-ng/10.0.0.121" }

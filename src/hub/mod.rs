@@ -165,6 +165,12 @@ pub enum HubEvent {
     ConfigChanged {
         files: Vec<String>,
     },
+    /// One step of a running switch (API.md 10.9). `activity` is the switch's target,
+    /// `"-1"` for a power off.
+    ActivityProgress {
+        activity: String,
+        state: RunState,
+    },
     /// Any other message type; carries the type only.
     Other(String),
 }
@@ -196,6 +202,19 @@ impl HubEvent {
                 }
                 let c: ConfigChanged = serde_json::from_value(value)?;
                 HubEvent::ConfigChanged { files: c.files }
+            }
+            "activity_progress" => {
+                #[derive(Deserialize)]
+                struct Progress {
+                    activity: String,
+                    #[serde(rename = "stateCode")]
+                    state_code: u8,
+                }
+                let p: Progress = serde_json::from_value(value)?;
+                HubEvent::ActivityProgress {
+                    activity: p.activity,
+                    state: p.state_code.into(),
+                }
             }
             _ => HubEvent::Other(kind),
         })
@@ -369,7 +388,6 @@ impl HubClient {
     }
 
     /// Starts an activity. **This switches real equipment.**
-    #[allow(dead_code)] // wired to Matter commands in phase 1 step 3
     pub async fn start_activity(&self, activity_id: &str) -> Result<Accepted, HubError> {
         with_timeout(REQUEST_TIMEOUT, async {
             let mut stream = self.connect().await?;
@@ -379,7 +397,6 @@ impl HubClient {
     }
 
     /// Powers the hub's activity off. **This switches real equipment.**
-    #[allow(dead_code)] // wired to Matter commands in phase 1 step 3
     pub async fn power_off(&self) -> Result<Accepted, HubError> {
         with_timeout(REQUEST_TIMEOUT, async {
             let mut stream = self.connect().await?;
@@ -632,6 +649,19 @@ mod tests {
         );
         assert!(HubEvent::parse("{}").is_err());
         assert!(HubEvent::parse("not json").is_err());
+    }
+
+    #[test]
+    fn parses_activity_progress() {
+        // API.md 10.9
+        let text = r#"{"type":"activity_progress","seq":18,"ts":1762387200,"activity":"123456","activityId":"123456","state":"starting","stateCode":1,"step":2,"currentStep":2,"total":6,"totalSteps":6,"desc":"TV PowerOn","stepDesc":"TV PowerOn"}"#;
+        assert_eq!(
+            HubEvent::parse(text).unwrap(),
+            HubEvent::ActivityProgress {
+                activity: "123456".into(),
+                state: RunState::Starting
+            }
+        );
     }
 
     #[test]

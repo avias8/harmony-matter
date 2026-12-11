@@ -11,17 +11,26 @@ and Google Home control them locally: no cloud, no Home Assistant.
 Phase 1 in progress.
 
 - Done: hub client (list activities, current activity, `/ws` events, start activity, power off).
-- Done: Matter bridge with three fake activities (`harmony-matter bridge`). It talks to no hub.
-  Added to Apple Home from an iPhone on 2026-12-10; toggles work.
-- Next: wire the bridge to the hubs (SPEC.md phase 1 step 3).
+- Done: Matter bridge, first with fake activities. Added to Apple Home from an iPhone on
+  2026-12-10; toggles work.
+- Written, not yet tried in a Home app: the bridge serves the real activities of the hubs in
+  `config.toml`. On starts the activity, Off powers its hub off, and changes made with the
+  remote show up.
+- Next: Google Home, then running at boot (SPEC.md phase 1 steps 4 and 5).
 
-## Running the fake bridge on Windows
+## Running the bridge on Windows
 
 ```
-cargo run -- net-check      # is the LAN adapter ready for Matter (IPv6)?
-cargo run -- bridge         # prints the QR code and pairing code on the first start
-cargo run -- pairing-code   # shows them again
+cargo run -- net-check                       # is the LAN adapter ready for Matter (IPv6)?
+cargo run -- bridge --config config.toml     # prints the QR code and pairing code on the first start
+cargo run -- pairing-code                    # shows them again
 ```
+
+- **The bridge switches real equipment** when someone uses its devices in a Home app.
+- `config.toml` lists the hubs. Each activity becomes one device, named after the activity
+  (with the hub's label in front when two hubs have an activity of the same name).
+- Only one bridge can run at a time (it needs UDP port 5540).
+- When activities are added, removed or renamed on a hub, the bridge restarts itself.
 
 - Matter needs **IPv6** on the LAN adapter. `net-check` says so if it is off.
 - State (pairings, setup passcode) lives in `%LOCALAPPDATA%\harmony-matter`, or
@@ -53,8 +62,10 @@ $env:HARMONY_LIVE_HOSTS = "10.0.0.245,10.0.0.121"; cargo test live -- --ignored 
 
 A hub with login on needs a personal access token (`pat_...`). The program reads it from:
 
-1. the environment variable `HARMONY_TOKEN`, if set;
-2. else, on Windows, the Credential Manager generic credential `harmony-ng/<host>`.
+- `bridge`: from where the hub's `token` entry in the configuration says: `credman`
+  (Windows Credential Manager), `env` (an environment variable) or `file`.
+- `hub-check` and the live tests: the environment variable `HARMONY_TOKEN` if set, else the
+  Credential Manager generic credential `harmony-ng/<host>`.
 
 Tokens are never printed, logged or stored by this program. Do not put them in files in this folder.
 
@@ -63,7 +74,11 @@ Tokens are never printed, logged or stored by this program. Do not put them in f
 - `src/hub/`: hub client. `http.rs` and `ws.rs` are a minimal HTTP/1.1 and WebSocket client
   (the hubs speak plain HTTP on the LAN; this avoids a large dependency tree on the 64 MB hub).
 - `src/secrets.rs`: token lookup. Platform specifics stay here.
-- `src/bridge.rs`: the Matter node (rs-matter): Aggregator and bridged On/Off plugs.
+- `src/bridge.rs`: the Matter node (rs-matter): Aggregator, one bridged endpoint per activity,
+  and the tasks that follow each hub and send it commands.
+- `src/state.rs`: what is shown as On, and how hub events and Matter commands change it.
+- `src/registry.rs`: the endpoint number of every activity, kept in the state directory.
+- `src/config.rs`: the configuration file.
 - `src/commissioning.rs`: setup passcode and discriminator, QR and pairing code.
 - `src/netif.rs`: which Windows network adapter Matter uses.
 - `tests/fixtures/`: responses recorded from the real hubs with read-only requests.
