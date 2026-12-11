@@ -127,6 +127,11 @@ impl NetifDiag for LanNetif {
         } else {
             self.report(String::new());
         }
+        // rs-matter advertises at most 4 IPv6 addresses and drops the rest. The link-local
+        // one is the one Matter controllers on the LAN use, so it goes first.
+        let mut ipv6 = adapter.ipv6.clone();
+        ipv6.sort_by_key(|a| !a.is_unicast_link_local());
+        ipv6.truncate(4);
         let mut hw_addr = [0u8; 8];
         hw_addr[..6].copy_from_slice(&adapter.mac);
         f(&NetifInfo {
@@ -136,7 +141,7 @@ impl NetifDiag for LanNetif {
             offprem_svc_reachable_ipv6: None,
             hw_addr: &hw_addr,
             ipv4_addrs: &adapter.ipv4,
-            ipv6_addrs: &adapter.ipv6,
+            ipv6_addrs: &ipv6,
             netif_type: match adapter.if_type {
                 IF_TYPE_ETHERNET => InterfaceTypeEnum::Ethernet,
                 IF_TYPE_WIFI => InterfaceTypeEnum::WiFi,

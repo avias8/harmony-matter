@@ -57,15 +57,18 @@ Rust 1.100 stable (rustup), Docker Desktop (WSL2), Python 3.14, Git, OpenSSH, 7-
 Network, as found 2026-12-10 (`harmony-matter net-check` shows the current state):
 - Two adapters on the home LAN: `Ethernet 2` (10.0.0.67, wired) and `MediaTek Wi-Fi 7`
   (10.0.0.177). The bridge uses the wired one; `HARMONY_MATTER_INTERFACE` names another.
-- **IPv6 is unbound (`ms_tcpip6` off) on both LAN adapters.** Matter needs IPv6 (Apple's
-  controllers reach accessories over IPv6 link-local), so the bridge cannot be found until
-  "Internet Protocol Version 6 (TCP/IPv6)" is enabled on the adapter it uses. The user decides
-  (VPN is installed; IPv6 may have been turned off on purpose).
+- IPv6 was unbound (`ms_tcpip6` off) on both LAN adapters; the user enabled it on `Ethernet 2`
+  on 2026-12-10 (still off on the Wi-Fi adapter). Matter needs IPv6 (Apple's controllers reach
+  accessories over IPv6 link-local): without it the bridge cannot be found.
+- `Ethernet 2` has several global IPv6 addresses besides its link-local one. rs-matter
+  advertises at most 4 and drops the rest, so `src/netif.rs` puts the link-local one first.
 - Virtual adapters are present (WSL vEthernet with a link-local IPv6 address, VPN adapters);
   the bridge must never pick them.
 - Both LAN connections have the Windows network category **Public**.
 - UDP 5353 is already bound by Windows' own mDNS (`Dnscache`, svchost) and by another app.
-  rs-matter's built-in responder binds it too, with address reuse.
+  rs-matter's built-in responder binds it too, with address reuse, and coexists: checked with
+  an mDNS query from the PC, which got the bridge's `_matterc._udp` records (port 5540,
+  `VP=65521+32769`, `CM=1`) over IPv4 and IPv6. No Bonjour or other service is needed.
 - Windows Firewall: the first run of the bridge raised the "allow this app" prompt and the user
   allowed it. That made two inbound Allow rules (TCP and UDP, Public profile) **for that one
   executable path** (`target\debug\harmony-matter.exe`). A release build, or the installed
