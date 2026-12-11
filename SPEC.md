@@ -228,6 +228,11 @@ buttons in the Home apps.
   "Dimmer +" as "Dimmer"). **Not yet checked:** a real key press. The hub had not heard from
   the Companion since `hub_rf` started (0 key events). Side note: the Companion's own activity
   keys are bound in the slot 2 map, not its own, so they may do nothing until that is sorted.
+- **Key press tried on 2026-12-11** (Light 1 tap, double tap and hold, Dimmer + tap): nothing
+  reached the bridge. The Theatre Hub's slot 1 still showed 0 radio frames, the Living Room
+  Hub heard nothing either, while the Ultimate One in slot 2 was heard normally. Nothing works
+  on the Companion, so its coin cell is probably flat; try again with a new battery before
+  suspecting the pairing.
 
 ### 3.7 The rocker as a dimmer
 The Home apps can give a button's presses only to scenes and on/off actions, so the Dimmer +
