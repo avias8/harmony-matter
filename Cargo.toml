@@ -2,6 +2,9 @@
 name = "harmony-matter"
 version = "0.1.0"
 edition = "2024"
+description = "Logitech Harmony hubs running Harmony-NG, as Matter devices for Apple Home and Google Home"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/avias8/harmony-matter"
 
 [dependencies]
 # rs-matter's API is unstable: pinned to one exact release (tag v0.5.1). The features are

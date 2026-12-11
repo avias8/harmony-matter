@@ -118,3 +118,18 @@ Tokens are never printed, logged or stored by this program. Do not put them in f
 - `src/netif.rs`: which network adapter Matter uses (Windows, and Linux for the hub).
 - `build/mips/`: the Docker build environment and target description for the hub.
 - `tests/fixtures/`: responses recorded from the real hubs with read-only requests.
+- `build/plugin/`: the Harmony-NG plugin (manifest, start script, packer).
+
+## Credits
+
+Built on [Harmony-NG](https://github.com/iranl/harmony-ng) by iranl and contributors (MIT), the
+open firmware that makes the hub's local API possible, and on
+[rs-matter](https://github.com/project-chip/rs-matter) (Apache-2.0 OR MIT).
+Not affiliated with Logitech or the Connectivity Standards Alliance. The bridge uses the Matter
+test vendor id (0xFFF1) and is not certified, so the Home apps call it an uncertified accessory.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT),
+at your option. Provided as is, without warranty of any kind: it switches real equipment and
+runs as root on the hub, so use it at your own risk.
