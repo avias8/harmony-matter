@@ -26,8 +26,8 @@ Status: draft v1 (2026-12-10). Owner: the household's admin (the user). Implemen
 | Rollback backup | `../harmony-hub-v4.0.0/backups/10.0.0.245-20261210-194429` | `../harmony-hub-v4.0.0/backups/10.0.0.121-20261210-200342` |
 
 Hub 1's activities today: Watch Apple TV, Play Switch 2, Play Xbox, SAT/CAT TV, SA/CD,
-Listen to Vinyls, Control the Sony Reciever, Play PS3. Hub 2's activities today: Watch TV,
-Watch Apple TV. Activity ids are small numbers as strings ("1", "2", ...) and are only unique
+Listen to Vinyls, Control the Sony Reciever, Play PS3. Hub 2 has no activities since 2026-12-10: the previous
+owner's setup (Watch TV, Watch Apple TV) was deleted on the hub. Activity ids are small numbers as strings ("1", "2", ...) and are only unique
 per hub; identify an activity by hub id (`hub_id` of `/api/status`) plus activity id.
 
 Hub hardware: Atheros AR9330, MIPS 24Kc, **32-bit big-endian**; uClibc 1.0.24 userland;
@@ -196,8 +196,10 @@ from `127.0.0.1` are always admin (API.md section 11).
    Home, On from Apple Home started "Watch Apple TV" on the Theatre Hub, and Off made the
    hub run its power off (the hub answered `stopping`). The projector stayed on: its power-off
    sequence on the hub needs a pause between its two Off presses, a hub configuration matter
-   handled outside this project. Not yet checked: switching between activities, changes made
-   with the remote, the Living Room Hub.
+   handled outside this project. When the Living Room Hub's activities were deleted on the
+   hub, the bridge restarted itself and dropped their two endpoints (18 and 19, which stay
+   retired). Not yet checked: switching between activities, changes made with the remote,
+   and the Living Room Hub once it has activities again.
 4. Multi-admin: add the same bridge to **Google Home** (needs a Google Home Developer Console
    project with a Matter integration for VID 0xFFF1 / the chosen PID, and a Google Matter hub).
 5. Run as a Windows service or scheduled task at boot; Windows Firewall rules for the Matter
