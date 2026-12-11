@@ -36,7 +36,7 @@ Google Home accepts this uncertified bridge only for a Google account that decla
 ### The remote's smart-home keys
 
 On a hub, a Harmony Companion, Elite or Ultimate Home remote's smart-home keys (Light 1,
-Plug 1, Light 2, Plug 2, Dimmer + and −) show up in the Home apps as six buttons, with nothing
+Light 2, Plug 1, Plug 2, Dimmer + and −) show up in the Home apps as six buttons, with nothing
 to set up: the plugin adds a "Matter buttons" device to the hub and binds each free key to it,
 in every activity and in Off. In Apple Home, open a button and choose what a single, double or
 long press does (a scene, a lamp, a curtain). Keys you bound to something else stay as they
