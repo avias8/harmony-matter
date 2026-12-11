@@ -275,6 +275,10 @@ has one, the Rocker, next to the two buttons, which stay.
   next to buttons 2 to 7 and activities 10 to 17, 2.3 MB RSS, no restarts; Apple (fabric 1)
   and Google (fabric 3) subscribed again. The devices and both key maps were unchanged,
   compared with copies taken just before. Nothing is bound to the Rocker yet.
+- **Apple Home (iOS 26, 2026-12-11)** shows the Rocker as "Dimmer" with a house icon and a
+  "Child Lock" Unlocked/Locked control of Apple's own making (nothing in the Rocker serves
+  it, and no request reached endpoint 9), no actions, and it cannot be an automation's
+  trigger. So in Apple Home today the rocker is used through the Dimmer + and − buttons.
 
 ## 4. Phases and acceptance
 
