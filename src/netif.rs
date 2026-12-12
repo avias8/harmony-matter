@@ -39,13 +39,22 @@ pub struct Adapter {
 
 impl Adapter {
     fn has_lan_ipv4(&self) -> bool {
-        self.ipv4
-            .iter()
-            .any(|a| !a.is_loopback() && !a.is_link_local())
+        self.ipv4.iter().any(|a| {
+            !a.is_loopback()
+                && !a.is_link_local()
+                && !a.is_unspecified()
+                && !a.is_multicast()
+                && !a.is_broadcast()
+        })
     }
 
     pub fn has_ipv6(&self) -> bool {
-        self.ipv6.iter().any(|a| !a.is_loopback())
+        self.ipv6.iter().any(|a| {
+            !a.is_loopback()
+                && !a.is_unspecified()
+                && !a.is_multicast()
+                && a.to_ipv4_mapped().is_none()
+        })
     }
 
     /// A physical Ethernet or Wi-Fi adapter that is connected to a network with a router.
@@ -57,16 +66,16 @@ impl Adapter {
     }
 }
 
-/// Picks the adapter for Matter: the one named by `wanted` if given, else the first LAN
-/// adapter, Ethernet before Wi-Fi.
+/// Honor an explicit interface. Prefer a LAN with both IPv4 and usable IPv6,
+/// then Ethernet. Keep an IPv4-only candidate for diagnostics during IPv6 startup.
 pub fn choose<'a>(adapters: &'a [Adapter], wanted: Option<&str>) -> Option<&'a Adapter> {
     if let Some(name) = wanted {
         return adapters.iter().find(|a| a.name.eq_ignore_ascii_case(name));
     }
-    let lan = || adapters.iter().filter(|a| a.is_lan());
-    lan()
-        .find(|a| a.if_type == IF_TYPE_ETHERNET)
-        .or_else(|| lan().next())
+    adapters
+        .iter()
+        .filter(|a| a.is_lan())
+        .min_by_key(|a| (!a.has_ipv6(), a.if_type != IF_TYPE_ETHERNET))
 }
 
 /// The adapter named by `HARMONY_MATTER_INTERFACE`, if set.
@@ -514,6 +523,33 @@ usb0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0
     #[test]
     fn prefers_wired_lan_over_wifi_and_virtual_adapters() {
         assert_eq!(choose(&pc(), None).unwrap().name, "Ethernet 2");
+    }
+
+    #[test]
+    fn ipv4_only_ethernet_does_not_hide_matter_ready_wifi() {
+        let mut list = pc();
+        list[2].ipv6.push("fe80::2".parse().unwrap());
+        assert_eq!(choose(&list, None).unwrap().name, "MediaTek Wi-Fi 7");
+        assert_eq!(
+            choose(&list, Some("Ethernet 2")).unwrap().name,
+            "Ethernet 2"
+        );
+        list[4].ipv6.push("fe80::4".parse().unwrap());
+        assert_eq!(choose(&list, None).unwrap().name, "Ethernet 2");
+    }
+
+    #[test]
+    fn invalid_addresses_do_not_make_a_lan_ready() {
+        let a = adapter(
+            "wifi",
+            IF_TYPE_WIFI,
+            true,
+            true,
+            "0.0.0.0",
+            &["::", "::1", "::ffff:192.0.2.1", "ff02::1"],
+        );
+        assert!(!a.has_ipv6());
+        assert!(!a.has_lan_ipv4());
     }
 
     #[test]
