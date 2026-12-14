@@ -76,6 +76,24 @@ fn find_device(devices: &Value) -> Option<(String, Vec<String>)> {
     Some((id, commands))
 }
 
+// A remembered Bluetooth input can be asleep. Mere transport support, an
+// incomplete pairing, or an unrelated Bluetooth controller isn't a handset.
+fn paired_input(bt: &Value) -> bool {
+    let bd = &bt["bd_remote"];
+    if bd["pairing"] == true {
+        return false;
+    }
+    let Some(addr) = bd["addr"].as_str() else {
+        return false;
+    };
+    addr.len() == 17
+        && addr != "00:00:00:00:00:00"
+        && addr.split(':').count() == 6
+        && addr
+            .split(':')
+            .all(|byte| byte.len() == 2 && byte.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn command(n: usize) -> Value {
     json!({ "name": format!("Button{n}"), "keyCode": format!("PLUGIN:{PLUGIN_ID}:Button{n}") })
 }
@@ -142,11 +160,22 @@ pub fn bind_keys(
 /// device exists with the commands of `count` buttons and binds the free keys. **Changes the
 /// hub's devices and key maps.**
 pub async fn setup(hub: &HubClient, count: usize) -> Result<bool, HubError> {
-    let slots = slots_with_keys(&hub.get_value("/api/rf/status").await?);
-    if slots.is_empty() || count == 0 {
-        return Ok(!slots.is_empty());
+    if count == 0 {
+        return Ok(false);
     }
-    let count = count.min(KEYS.len());
+    let slots = slots_with_keys(&hub.get_value("/api/rf/status").await?);
+    if slots.is_empty()
+        && !hub
+            .get_value("/api/bt-status")
+            .await
+            .as_ref()
+            .is_ok_and(paired_input)
+    {
+        return Ok(false);
+    }
+    // Provision the bridge commands once. Only RF smart-home slots get
+    // automatic bindings. The owner chooses every Bluetooth assignment.
+    let count = count.min(crate::buttons::MAX_BUTTONS);
     let wanted: Vec<Value> = (1..=count).map(command).collect();
     let device_id = match find_device(&hub.get_value("/api/devices").await?) {
         Some((id, have)) => {
@@ -156,7 +185,20 @@ pub async fn setup(hub: &HubClient, count: usize) -> Result<bool, HubError> {
                 .cloned()
                 .collect();
             if !missing.is_empty() {
-                let mut commands: Vec<Value> = have.iter().map(|n| json!({ "name": n })).collect();
+                // Append to the actual records, retaining custom labels, identifiers
+                // and key codes. Refuse to overwrite a concurrently edited list.
+                let current = hub.get_value("/api/devices").await?;
+                if find_device(&current) != Some((id.clone(), have)) {
+                    return Err(HubError::Protocol("Matter button device changed".into()));
+                }
+                let mut commands = current["devices"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|r| r["plugin"] == PLUGIN_ID))
+                    .and_then(|d| d["commands"].as_array())
+                    .cloned()
+                    .ok_or_else(|| {
+                        HubError::Protocol("Unreadable Matter button commands".into())
+                    })?;
                 commands.extend(missing);
                 hub.post_value(
                     "/api/device-save",
@@ -208,6 +250,72 @@ pub async fn setup(hub: &HubClient, count: usize) -> Result<bool, HubError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn paired_input_ignores_other_devices_and_placeholder_addresses() {
+        let mut bt = json!({"remote":{"connected":true},"bd_remote":{"connected":false,"addr":"02:00:00:00:00:01"}});
+        assert!(paired_input(&bt));
+        bt["bd_remote"]["pairing"] = json!(true);
+        assert!(!paired_input(&bt));
+        for addr in [
+            "",
+            "None",
+            "00:00:00:00:00:00",
+            "01:02:03:04:05",
+            "zz:00:00:00:00:00",
+        ] {
+            assert!(!paired_input(&json!({"bd_remote":{"addr":addr}})));
+        }
+        assert!(!paired_input(&json!({"remote":{"connected":true}})));
+    }
+
+    #[test]
+    fn a_ps3_only_hub_gets_matter_commands_without_any_map_writes() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = HubClient::new("127.0.0.1", listener.local_addr().unwrap().port(), None);
+        let server = std::thread::spawn(move || {
+            for (route, reply) in [
+                ("GET /api/rf/status", json!({"slots":[]})),
+                (
+                    "GET /api/bt-status",
+                    json!({"running":true,"bd_remote":{"addr":"02:00:00:00:00:01"}}),
+                ),
+                ("GET /api/devices", json!({"devices":[]})),
+                ("POST /api/device-save", json!({"ok":true,"deviceId":"7"})),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut req = BufReader::new(&mut socket);
+                let mut first = String::new();
+                req.read_line(&mut first).unwrap();
+                assert!(first.starts_with(route));
+                let mut len = 0;
+                for header in req.by_ref().lines() {
+                    let h = header.unwrap().to_ascii_lowercase();
+                    if h.is_empty() {
+                        break;
+                    }
+                    if let Some(n) = h.strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap()
+                    }
+                }
+                if route.starts_with("POST") {
+                    let mut buf = vec![0; len];
+                    req.read_exact(&mut buf).unwrap();
+                    let body: Value = serde_json::from_slice(&buf).unwrap();
+                    assert_eq!(body["plugin"], PLUGIN_ID);
+                    assert_eq!(body["hideOnRemote"], true);
+                    assert_eq!(body["commands"], json!([command(1), command(2)]));
+                }
+                let body = reply.to_string();
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            }
+        });
+        assert!(futures_lite::future::block_on(setup(&client, 2)).unwrap());
+        server.join().unwrap();
+    }
     #[test]
     fn finds_remotes_with_keys() {
         let status = json!({ "slots": [

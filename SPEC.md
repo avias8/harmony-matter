@@ -190,6 +190,13 @@ from `127.0.0.1` are always admin (API.md section 11).
   in `/tmp` (RAM), never to flash in a loop.
 
 ### 3.6 Remote keys as buttons
+
+With automatic remote keys enabled, a remembered PS3 Blu-ray remote also makes
+the hidden Matter button device available at bridge startup. Pair before
+starting the bridge. On a PS3-only Hub no hardware keys are assigned
+automatically. Use the desktop mapper to choose the buttons. The existing
+button order, configured names and endpoint allocation still apply.
+
 The stock hub sent the remote's smart-home keys to a cloud gateway (SmartThings, for the
 Meross lamps and SwitchBot curtains of this home). Harmony-NG has no such integration, and
 the lights are already in Apple Home and Google Home, so the bridge hands the keys to them.
