@@ -1,0 +1,54 @@
+name: Add the v4-time64 archive to a release
+
+# The MIPS binary is static (musl), so it runs on v4 and v4-time64 Hubs alike. A v4-time64 Hub
+# takes only an archive whose manifest says "platform": "v4-time64": this repacks the release's
+# harmony-matter.tar.gz with that one manifest change and attaches it as
+# harmony-matter-v4-time64.tar.gz.
+on:
+  push:
+    branches: [claude/project-thread-jwlnmt]
+    paths: [.github/workflows/time64-asset.yml]
+
+permissions:
+  contents: write
+
+env:
+  TAG: v0.3.1
+  SHA256: e7d99a938537f8f4fb61ca4b8f3adf66d35e93ca1c0c06fbc035d161c4971e9d
+
+jobs:
+  time64:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Repack with platform v4-time64
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" --pattern harmony-matter.tar.gz --dir in
+          echo "$SHA256  in/harmony-matter.tar.gz" | sha256sum -c
+          mkdir st && tar xzf in/harmony-matter.tar.gz -C st
+          file st/bin/harmony-matter | grep -q 'statically linked'
+          python3 - <<'PY'
+          import json
+          m = json.load(open('st/manifest.json'))
+          assert 'platform' not in m
+          out = {}
+          for k, v in m.items():
+              out[k] = v
+              if k == 'entrypoint':
+                  out['platform'] = 'v4-time64'
+          open('st/manifest.json', 'w').write(json.dumps(out, indent=2, ensure_ascii=False) + '\n')
+          PY
+          t="--owner=0 --group=0 --numeric-owner --mtime=@0"
+          (cd st && tar $t --mode=644 -cf ../files.tar manifest.json && tar $t --mode=755 -rf ../files.tar bin)
+          gzip -9 -n -c files.tar > harmony-matter-v4-time64.tar.gz
+          tar tvzf harmony-matter-v4-time64.tar.gz
+          sha256sum harmony-matter-v4-time64.tar.gz | tee time64.sha256
+          echo "unpacked $(tar xzOf harmony-matter-v4-time64.tar.gz | wc -c)"
+      - name: Attach to the release
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx harmony-matter-v4-time64.tar.gz \
+            && { echo "already attached"; exit 0; }
+          gh release upload "$TAG" harmony-matter-v4-time64.tar.gz -R "$GITHUB_REPOSITORY"
